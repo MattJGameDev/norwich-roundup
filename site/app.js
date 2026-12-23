@@ -1,7 +1,7 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
-const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups']];
+const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
 const WORDS = { W: 'Won', D: 'Drew', L: 'Lost' };
 const $ = id => document.getElementById(id);
 
@@ -84,6 +84,23 @@ const picker = () => h('label', { className: 'row' }, h('span', { className: 'di
   h('select', { id: 'season', onchange: e => { year = +e.target.value; render(); } },
     [0, 1, 2, 3, 4].map(n => h('option', { value: now - n, selected: now - n === year }, seasonLabel(now - n) + (n ? '' : ' (current)')))));
 
+/** Shown in place of anything that would give away a result that hasn't been opened yet. */
+function spoiler(all, what) {
+  const unseen = all.filter(hidden), many = unseen.length > 1;
+  return unseen.length ? [h('div', { className: 'card' }, h('h3', {}, 'Hidden to avoid a spoiler'),
+    h('p', { className: 'dim' }, `You have ${unseen.length} result${many ? 's' : ''} you haven't looked at yet, and the ${what} would give ${many ? 'them' : 'it'} away.`),
+    h('button', { className: 'btn', onclick: () => { unseen.forEach(g => state.viewed.add(g.id)); save(); render(); } }, 'Show anyway and mark as viewed'))] : null;
+}
+const BOARDS = [['Goals', p => p[2]], ['Assists', p => p[3]], ['Goals and assists', p => p[2] + p[3]], ['Appearances', p => p[1]], ['Shots on target', p => p[4]], ['Yellow cards', p => p[5]], ['Red cards', p => p[6]], ['Goalkeeper saves', p => p[7]]];
+function board([name, value], list) {
+  const rows = leaders(list, value), top = rows[0]?.n || 1, box = h('div');
+  const show = all => box.replaceChildren(...rows.slice(0, all ? undefined : 5).map(r => h('div', { className: 'stat' + (r.place === 1 ? ' first' : '') },
+    h('span', { className: 'dim' }, String(r.place)), h('span', {}, r.name, h('i', { style: `width:${Math.round(r.n / top * 100)}%` })), h('b', {}, String(r.n)))),
+    ...(rows.length > 5 ? [h('button', { className: 'link', onclick: () => show(!all) }, all ? 'Show top 5' : `Show all ${rows.length}`)] : []));
+  show(false);
+  return rows.length ? h('section', { className: 'card' }, h('h3', {}, name), box) : null;
+}
+
 const VIEWS = {
   async results() {
     const list = (await games(year)).filter(g => g.done).reverse(), current = year === now;
@@ -98,10 +115,7 @@ const VIEWS = {
     return list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No upcoming games listed.')];
   },
   async table() {
-    const all = await games(year), unseen = all.filter(hidden);
-    if (unseen.length) return [h('div', { className: 'card' }, h('h3', {}, 'Hidden to avoid a spoiler'),
-      h('p', { className: 'dim' }, `You have ${unseen.length} result${unseen.length > 1 ? 's' : ''} you haven't looked at yet, and the table would give ${unseen.length > 1 ? 'them' : 'it'} away.`),
-      h('button', { className: 'btn', onclick: () => { unseen.forEach(g => state.viewed.add(g.id)); save(); render(); } }, 'Show anyway and mark as viewed'))];
+    const all = await games(year), hide = spoiler(all, 'table'); if (hide) return hide;
     const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(`${API}/v2/sports/soccer/${leagueSlug(all)}/standings?season=${year}`, 5 * MIN));
     const t = year === now ? await fresh().catch(saved) : await saved().catch(() => null) || await fresh();
     if (!t) throw new Error('no table');
@@ -119,6 +133,16 @@ const VIEWS = {
     const by = new Map();
     for (const g of (await games(year)).filter(g => g.cup).reverse()) by.set(g.league, [...(by.get(g.league) || []), g]);
     return by.size ? [...by].flatMap(([name, list]) => [h('h2', {}, name), ...list.map(card)]) : [h('p', { className: 'dim' }, 'No cup games listed for this season.')];
+  },
+  async stats() {
+    const all = await games(year), hide = spoiler(all, 'stats'); if (hide) return hide;
+    const t = teamRecord(all), s = (await copy()).stats?.[year];
+    const fact = (n, label) => h('div', {}, h('b', {}, String(n)), h('span', { className: 'dim' }, label));
+    return [h('p', { className: 'dim' }, 'Norwich City only, league and cups'),
+      h('div', { className: 'card facts' }, fact(t.played, 'Played'), fact(t.W, 'Won'), fact(t.D, 'Drawn'), fact(t.L, 'Lost'), fact(t.scored, 'Scored'), fact(t.conceded, 'Conceded'), fact(t.clean, 'Clean sheets')),
+      ...(s?.players.length ? BOARDS.map(b => board(b, s.players)) : [h('p', { className: 'dim' }, 'No player stats for this season yet.')]),
+      year !== now && h('p', { className: 'dim' }, 'A few older cup matches have no assist or shot numbers.'),
+      s && s.matches < t.played && h('p', { className: 'dim' }, `Player stats cover ${s.matches} of ${t.played} matches so far. They update about once an hour.`)];
   },
 };
 

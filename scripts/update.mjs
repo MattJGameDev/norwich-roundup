@@ -1,8 +1,9 @@
 // Runs hourly. Saves two files next to the app:
 //   videos.json  the official channel's highlights, because YouTube doesn't let web pages read its feed
-//   data.json    results, fixtures and tables, used whenever ESPN won't answer the phone directly
+//   data.json    results, fixtures, tables and player stats, used whenever ESPN won't answer the phone directly
+// data/players.json keeps each match's player numbers, which the season stats are added up from.
 import { readFile, writeFile } from 'node:fs/promises';
-import { schedule, merge, table, details, leagueSlug, seasonYear } from '../site/logic.js';
+import { schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats } from '../site/logic.js';
 
 async function saveVideos() {
 const FILE = new URL('../site/videos.json', import.meta.url), FEED = 'https://www.youtube.com/feeds/videos.xml?playlist_id=UULFzdkZv6--BWsUQ9rKUtQ1TQ';
@@ -37,9 +38,13 @@ async function saveScores() {
     if (!games.length) continue;
     data.games[y] = games; data.tables[y] = table(await espn(`${API}/v2/sports/soccer/${leagueSlug(games)}/standings?season=${y}`));
   }
-  // Scorers for up to 25 matches a run, newest first, so older seasons fill in gradually.
-  const missing = Object.values(data.games).flat().filter(g => g.done && !data.details[g.id]).sort((a, b) => b.time - a.time).slice(0, 25);
-  for (const g of missing) try { data.details[g.id] = details(await espn(`${API}/site/v2/sports/soccer/all/summary?event=${g.id}`)); } catch (e) { console.warn(e.message); }
+  const sheetFile = new URL('../data/players.json', import.meta.url), sheets = JSON.parse(await readFile(sheetFile, 'utf8').catch(() => '{}'));
+  // Scorers and players for up to 25 matches a run, newest first, so older seasons fill in gradually.
+  const missing = Object.values(data.games).flat().filter(g => g.done && (!data.details[g.id] || !(g.id in sheets) || (!sheets[g.id] && Date.now() - g.time < 3 * 864e5))).sort((a, b) => b.time - a.time).slice(0, +process.env.LIMIT || 25);
+  const one = async g => { try { const j = await espn(`${API}/site/v2/sports/soccer/all/summary?event=${g.id}`); data.details[g.id] = details(j); sheets[g.id] = players(j); } catch (e) { console.warn(e.message); } };
+  while (missing.length) await Promise.all(missing.splice(0, 4).map(one));
+  data.stats = Object.fromEntries(Object.entries(data.games).map(([y, games]) => [y, seasonStats(games, sheets)]));
+  await writeFile(sheetFile, JSON.stringify(sheets).replaceAll('},"', '},\n"') + '\n');
   await writeFile(file, JSON.stringify(data, null, 0).replaceAll('},{', '},\n{') + '\n');
   await writeFile(new URL('../site/checked.json', import.meta.url), JSON.stringify(Date.now()));
   console.log(`${Object.values(data.games).flat().length} games, ${Object.keys(data.tables).length} tables, ${Object.keys(data.details).length} match details`);

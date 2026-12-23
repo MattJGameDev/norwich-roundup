@@ -59,6 +59,45 @@ export function details(json) {
   return lines;
 }
 
+/** What each saved player number means, in order. */
+export const FIELDS = ['appearances', 'totalGoals', 'goalAssists', 'shotsOnTarget', 'yellowCards', 'redCards', 'saves'];
+/** Norwich players who took part in one match: { name: [numbers in FIELDS order] }. Null if there's no team sheet. */
+export function players(json) {
+  const squad = json.rosters?.find(r => r.team?.id === TEAM)?.roster; if (!squad?.length) return null;
+  const sheet = Object.fromEntries(squad.map(p => {
+    const s = Object.fromEntries((p.stats || []).map(x => [x.name, x.value || 0]));
+    return [p.athlete?.displayName, FIELDS.map(f => s[f] || 0)];
+  }).filter(([name, n]) => name && n.some(Boolean)));
+  // Some team sheets leave goals out. Trust the scorer list instead whenever it adds up to the final score.
+  const c = json.header?.competitions?.[0], total = +c?.competitors?.find(x => x.team?.id === TEAM)?.score;
+  const goals = (c?.details || []).filter(e => e.scoringPlay && !e.shootout && e.team?.id === TEAM);
+  if (goals.length && goals.length === total) {
+    for (const n of Object.values(sheet)) n[1] = 0;
+    for (const e of goals) { const name = e.participants?.[0]?.athlete?.displayName; if (name && !e.ownGoal) (sheet[name] ||= [1, 0, 0, 0, 0, 0, 0])[1]++; }
+  }
+  return sheet;
+}
+const competitive = g => g.done && !/friendly/i.test(g.slug || '');
+/** Adds up a season: { matches, players: [[name, ...numbers]] }. */
+export function seasonStats(games, sheets) {
+  const sum = {}, played = games.filter(g => competitive(g) && sheets[g.id]);
+  for (const g of played) for (const [name, n] of Object.entries(sheets[g.id])) sum[name] = n.map((v, i) => v + (sum[name]?.[i] || 0));
+  return { matches: played.length, players: Object.entries(sum).map(([name, n]) => [name, ...n]).sort((a, b) => a[0].localeCompare(b[0])) };
+}
+/** Best first, leaving out zeros; equal totals share a place. */
+export function leaders(list, value) {
+  const rows = list.map(p => ({ name: p[0], n: value(p) })).filter(r => r.n > 0).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  return rows.map(r => ({ ...r, place: rows.findIndex(x => x.n === r.n) + 1 }));
+}
+export function teamRecord(games) {
+  const t = { played: 0, W: 0, D: 0, L: 0, scored: 0, conceded: 0, clean: 0 };
+  for (const g of games.filter(competitive)) {
+    const us = +(g.atHome ? g.hs : g.as), them = +(g.atHome ? g.as : g.hs);
+    t.played++; t[g.outcome]++; t.scored += us; t.conceded += them; if (!them) t.clean++;
+  }
+  return t;
+}
+
 const VAGUE = new Set('city united town county albion rovers athletic wanderers north end the and afc west queens park'.split(' '));
 const has = (title, word) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(title);
 /** Only returns a video that is clearly this game's highlights; prefers the extended ones. */
