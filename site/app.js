@@ -1,4 +1,4 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, inPlay, liveFeed, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
@@ -97,6 +97,14 @@ function spoiler(all, what) {
     h('button', { className: 'btn', onclick: () => { unseen.forEach(g => state.viewed.add(g.id)); save(); render(); } }, 'Show anyway and mark as viewed'))] : null;
 }
 const BOARDS = [['Goals', p => p[2]], ['Assists', p => p[3]], ['Goals and assists', p => p[2] + p[3]], ['Appearances', p => p[1]], ['Shots on target', p => p[4]], ['Yellow cards', p => p[5]], ['Red cards', p => p[6]], ['Goalkeeper saves', p => p[7]]];
+/** The saved totals, plus any newer matches read straight from ESPN, since the saved copy can be hours old. */
+async function stats(all) {
+  const base = (await copy()).stats?.[year]; if (!base?.ids || year !== now) return base;
+  const have = new Set(base.ids), sheets = {};
+  const missing = all.filter(g => competitive(g) && !have.has(g.id)).slice(-8);
+  await Promise.all(missing.map(async g => { try { sheets[g.id] = players(await direct(`${SOCCER}/summary?event=${g.id}`, 5 * MIN)); } catch (e) { console.warn(e); } }));
+  return seasonStats(missing, sheets, base);
+}
 function board([name, value], list) {
   const rows = leaders(list, value), top = rows[0]?.n || 1, box = h('div');
   const show = all => box.replaceChildren(...rows.slice(0, all ? undefined : 5).map(r => h('div', { className: 'stat' + (r.place === 1 ? ' first' : '') },
@@ -144,13 +152,13 @@ const VIEWS = {
   },
   async stats() {
     const all = await games(year), hide = spoiler(all, 'stats'); if (hide) return hide;
-    const t = teamRecord(all), s = (await copy()).stats?.[year];
+    const t = teamRecord(all), s = await stats(all);
     const fact = (n, label) => h('div', {}, h('b', {}, String(n)), h('span', { className: 'dim' }, label));
     return [h('p', { className: 'dim' }, 'Norwich City only, league and cups'),
       h('div', { className: 'card facts' }, fact(t.played, 'Played'), fact(t.W, 'Won'), fact(t.D, 'Drawn'), fact(t.L, 'Lost'), fact(t.scored, 'Scored'), fact(t.conceded, 'Conceded'), fact(t.clean, 'Clean sheets')),
       ...(s?.players.length ? BOARDS.map(b => board(b, s.players)) : [h('p', { className: 'dim' }, 'No player stats for this season yet.')]),
       year !== now && h('p', { className: 'dim' }, 'A few older cup matches have no assist or shot numbers.'),
-      s && s.matches < t.played && h('p', { className: 'dim' }, `Player stats cover ${s.matches} of ${t.played} matches so far. They update about once an hour.`)];
+      s && s.matches < t.played && h('p', { className: 'dim' }, `Player stats cover ${s.matches} of ${t.played} matches so far. The rest should follow soon.`)];
   },
 };
 

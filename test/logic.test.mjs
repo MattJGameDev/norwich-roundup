@@ -32,3 +32,8 @@ test('reads the live feed newest first and marks key moments', () => {
     commentary: [{ sequence: 1, text: 'Corner', play: play('corner-awarded') }, { sequence: 2, text: 'Goal!', play: play('goal---header') }, { sequence: 3, text: 'Kick', play: play('goal-kick') }] });
   assert.equal(f.clock, "67'"); assert.equal(f.hs, '1'); assert.deepEqual(f.lines.map(l => l.kind), ['', 'goal', '']); assert.ok(f.lines[1].us);
 });
+test('tops up saved stats without counting a match twice', () => {
+  const base = seasonStats([{ id: '1', done: true }], { 1: { A: [1, 2] } });
+  const s = seasonStats([{ id: '1', done: true }, { id: '2', done: true }], { 1: { A: [1, 2] }, 2: { A: [1, 1], B: [1, 0] } }, base);
+  assert.equal(s.matches, 2); assert.deepEqual(s.players, [['A', 2, 3], ['B', 1, 0]]);
+});

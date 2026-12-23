@@ -98,12 +98,12 @@ export function players(json) {
   }
   return sheet;
 }
-const competitive = g => g.done && !/friendly/i.test(g.slug || '');
-/** Adds up a season: { matches, players: [[name, ...numbers]] }. */
-export function seasonStats(games, sheets) {
-  const sum = {}, played = games.filter(g => competitive(g) && sheets[g.id]);
+export const competitive = g => g.done && !/friendly/i.test(g.slug || '');
+/** Adds up a season: { matches, ids, players: [[name, ...numbers]] }, optionally on top of totals already saved. */
+export function seasonStats(games, sheets, base = { matches: 0, ids: [], players: [] }) {
+  const sum = Object.fromEntries(base.players.map(([name, ...n]) => [name, n])), have = new Set(base.ids), played = games.filter(g => competitive(g) && sheets[g.id] && !have.has(g.id));
   for (const g of played) for (const [name, n] of Object.entries(sheets[g.id])) sum[name] = n.map((v, i) => v + (sum[name]?.[i] || 0));
-  return { matches: played.length, players: Object.entries(sum).map(([name, n]) => [name, ...n]).sort((a, b) => a[0].localeCompare(b[0])) };
+  return { matches: base.matches + played.length, ids: [...base.ids, ...played.map(g => g.id)], players: Object.entries(sum).map(([name, n]) => [name, ...n]).sort((a, b) => a[0].localeCompare(b[0])) };
 }
 /** Best first, leaving out zeros; equal totals share a place. */
 export function leaders(list, value) {
