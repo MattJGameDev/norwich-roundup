@@ -1,0 +1,168 @@
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, seasonYear, seasonLabel } from './logic.js';
+
+const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
+const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups']];
+const WORDS = { W: 'Won', D: 'Drew', L: 'Lost' };
+const $ = id => document.getElementById(id);
+
+/** Builds an element. Text always goes in as text, never as markup. */
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) if (v != null && v !== false) k.startsWith('on') ? e.addEventListener(k.slice(2), v) : k in e && k !== 'list' ? e[k] = v : e.setAttribute(k, v === true ? '' : v);
+  e.append(...kids.flat().filter(k => k != null && k !== false)); return e;
+}
+
+// Saved on this phone only.
+const saved = (() => { try { return JSON.parse(localStorage.getItem('norwich')) || {}; } catch { return {}; } })();
+const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true };
+const save = () => { try { localStorage.setItem('norwich', JSON.stringify({ ...state, viewed: [...state.viewed] })); } catch { /* private browsing */ } };
+
+let tab = 'results', year = seasonYear(), checked = null, ticket = 0;
+const now = seasonYear(), memory = new Map();
+
+async function get(url, keepMs) {
+  const old = memory.get(url);
+  if (old && Date.now() - old.at < keepMs) return old.data;
+  const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const data = await r.json(); memory.set(url, { at: Date.now(), data }); return data;
+}
+const MIN = 6e4;
+/** The copy saved by the hourly job, for when ESPN won't answer directly. */
+const copy = () => get('data.json', 10 * MIN);
+let live = true;
+async function direct(url, keepMs) {
+  if (!live) throw new Error('using the saved copy');
+  try { return await get(url, keepMs); } catch (e) { if (navigator.onLine) live = false; throw e; }
+}
+async function games(y) {
+  if (y !== now) { const past = (await copy().catch(() => null))?.games[y]; if (past) return past; }
+  const urls = y === now ? [`${SOCCER}/teams/381/schedule`, `${SOCCER}/teams/381/schedule?fixture=true`] : [`${SOCCER}/teams/381/schedule?season=${y}`];
+  let all;
+  try { all = merge(...(await Promise.all(urls.map(u => direct(u, y === now ? 5 * MIN : 1e9)))).map(schedule)); checked = Date.now(); }
+  catch (e) {
+    all = (await copy()).games[y]; if (!all) throw e;
+    checked = await get('checked.json', 10 * MIN).catch(() => null);
+  }
+  if (y === now) {
+    if (!state.started) { // First visit: only the newest result starts out as unseen.
+      all.filter(g => g.done).slice(0, -1).forEach(g => state.viewed.add(g.id)); state.started = true; save();
+    }
+  }
+  return all;
+}
+const videos = () => get('videos.json', 10 * MIN).catch(() => []);
+
+const fmt = o => t => new Intl.DateTimeFormat('en-GB', o).format(t);
+const full = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), month = fmt({ month: 'long', year: 'numeric' }), clock = fmt({ hour: '2-digit', minute: '2-digit' });
+function ago(t) {
+  const d = x => { x = new Date(x); return Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()); }, n = Math.round((d(t) - d(Date.now())) / 864e5);
+  return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n === -1 ? 'Yesterday' : n > 0 ? `In ${n} days` : `${-n} days ago`;
+}
+const hidden = g => state.hide && g.done && seasonYear(new Date(g.time)) === now && !state.viewed.has(g.id);
+const title = g => `${g.home} v ${g.away}`, result = g => `${g.home} ${g.hs}–${g.as} ${g.away}`;
+const dots = (...a) => a.filter(Boolean).join('  ·  ');
+
+function card(g) {
+  const past = seasonYear(new Date(g.time)) !== now;
+  if (g.done) {
+    const hid = hidden(g);
+    return h('button', { className: 'card' + (hid ? ' new' : ''), onclick: () => { location.hash = `match-${year}-${g.id}`; } },
+      h('div', { className: 'row' }, h('span', { className: 'date' }, full(g.time)), h('span', { className: 'pill ' + (hid ? 'NEW' : g.outcome) }, hid ? 'New' : WORDS[g.outcome])),
+      h('h3', {}, hid ? title(g) : result(g)),
+      h('p', { className: 'dim' }, dots(g.league, g.round, !past && ago(g.time), hid ? 'Tap to see the result' : !past && state.viewed.has(g.id) && '✓ Viewed')));
+  }
+  const when = g.off ? 'Postponed' : g.time < Date.now() ? 'Kicked off, result after full time' : g.timeKnown ? `${clock(g.time)} your time` : 'Time to be confirmed';
+  return h('div', { className: 'card' },
+    h('div', { className: 'row' }, h('span', { className: 'date' }, full(g.time)), h('span', { className: 'pill ' + (g.atHome ? 'Home' : '') }, g.atHome ? 'Home' : 'Away')),
+    h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(when, g.league, g.round, ago(g.time))));
+}
+function byMonth(list) {
+  let m; return list.flatMap(g => { const x = month(g.time), head = x !== m; m = x; return head ? [h('h2', {}, x), card(g)] : [card(g)]; });
+}
+
+const picker = () => h('label', { className: 'row' }, h('span', { className: 'dim' }, 'Season'),
+  h('select', { id: 'season', onchange: e => { year = +e.target.value; render(); } },
+    [0, 1, 2, 3, 4].map(n => h('option', { value: now - n, selected: now - n === year }, seasonLabel(now - n) + (n ? '' : ' (current)')))));
+
+const VIEWS = {
+  async results() {
+    const list = (await games(year)).filter(g => g.done).reverse(), current = year === now;
+    return [
+      current && h('div', { className: 'row' }, h('span', { className: 'dim' }, checked ? `Updated ${ago(checked).toLowerCase()} at ${clock(checked)}` : 'Showing saved results'), h('button', { className: 'link', onclick: () => { memory.clear(); live = true; render(); } }, 'Check now')),
+      current && h('label', { className: 'row' }, 'Hide new scores until I open them',
+        h('input', { type: 'checkbox', id: 'hide', checked: state.hide, onchange: e => { state.hide = e.target.checked; save(); render(); } })),
+      ...(list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No results yet this season.')])];
+  },
+  async fixtures() {
+    const list = (await games(now)).filter(g => !g.done && g.time > Date.now() - 4 * 36e5);
+    return list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No upcoming games listed.')];
+  },
+  async table() {
+    const all = await games(year), unseen = all.filter(hidden);
+    if (unseen.length) return [h('div', { className: 'card' }, h('h3', {}, 'Hidden to avoid a spoiler'),
+      h('p', { className: 'dim' }, `You have ${unseen.length} result${unseen.length > 1 ? 's' : ''} you haven't looked at yet, and the table would give ${unseen.length > 1 ? 'them' : 'it'} away.`),
+      h('button', { className: 'btn', onclick: () => { unseen.forEach(g => state.viewed.add(g.id)); save(); render(); } }, 'Show anyway and mark as viewed'))];
+    const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(`${API}/v2/sports/soccer/${leagueSlug(all)}/standings?season=${year}`, 5 * MIN));
+    const t = year === now ? await fresh().catch(saved) : await saved().catch(() => null) || await fresh();
+    if (!t) throw new Error('no table');
+    return t.map(({ name, rows }) => {
+      let zone = '';
+      return h('div', { className: 'card' }, h('h3', {}, name), h('table', {},
+        h('thead', {}, h('tr', {}, ['', 'Team', 'P', 'W', 'D', 'L', 'GD', 'Pts'].map(x => h('th', { scope: 'col' }, x)))),
+        h('tbody', {}, rows.flatMap(r => {
+          const line = r.zone.toLowerCase() !== zone && h('tr', { className: 'zone' }, h('td', { colSpan: 8 }, r.zone || 'Rest of the table')); zone = r.zone.toLowerCase();
+          return [line, h('tr', { className: r.us ? 'us' : '' }, h('td', {}, String(r.rank)), h('td', {}, r.team), r.cols.map(c => h('td', {}, c ?? '')))];
+        }))));
+    });
+  },
+  async cups() {
+    const by = new Map();
+    for (const g of (await games(year)).filter(g => g.cup).reverse()) by.set(g.league, [...(by.get(g.league) || []), g]);
+    return by.size ? [...by].flatMap(([name, list]) => [h('h2', {}, name), ...list.map(card)]) : [h('p', { className: 'dim' }, 'No cup games listed for this season.')];
+  },
+};
+
+async function match(y, id) {
+  const g = (await games(y)).find(x => x.id === id);
+  if (!g) return [h('p', {}, 'Match not found.')];
+  const box = h('div'), score = h('div'), v = findVideo(g, await videos());
+  const out = (url, text, alt) => h('a', { className: 'btn' + (alt ? ' alt' : ''), href: url, target: '_blank', rel: 'noopener' }, text);
+  if (!v) box.append(...(Date.now() - g.time < 4 * 864e5 ? [h('p', { className: 'dim' }, 'Official highlights not found yet. Check back later.')] : []), out(searchUrl(g), 'Find highlights on the official channel'));
+  else if (!v.embed) box.append(out(`https://www.youtube.com/watch?v=${v.id}`, '▶ Watch highlights in YouTube'));
+  else box.append(h('button', { className: 'btn', onclick: () => {
+    const f = h('iframe', { src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.id)}?playsinline=1&rel=0&autoplay=1`, title: 'Official highlights', allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture', referrerPolicy: 'strict-origin-when-cross-origin' });
+    f.allowFullscreen = true; box.replaceChildren(h('div', { className: 'video' }, f), out(`https://www.youtube.com/watch?v=${v.id}`, 'Open in YouTube instead', true));
+  } }, '▶ Play highlights'), hidden(g) && h('p', { className: 'dim' }, 'The video title may show the score.'));
+  const reveal = async () => {
+    state.viewed.add(g.id); save();
+    const lines = h('div', {}, h('p', { className: 'dim' }, 'Loading details…'));
+    score.replaceChildren(h('div', { className: 'card' }, h('div', { className: 'row' }, h('h3', {}, result(g)), h('span', { className: 'pill ' + g.outcome }, WORDS[g.outcome])), lines));
+    try { lines.replaceChildren(...((await copy().catch(() => null))?.details[g.id] || details(await get(`${SOCCER}/summary?event=${g.id}`, 1e9))).map(t => h('p', {}, t))); }
+    catch { lines.replaceChildren(h('p', { className: 'err' }, "Couldn't load the details. Check your connection.")); }
+  };
+  if (hidden(g)) score.append(h('button', { className: 'btn alt', onclick: reveal }, 'Show result')); else reveal();
+  return [h('p', { className: 'date' }, full(g.time)), h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(`${clock(g.time)} your time`, g.league, g.round, seasonLabel(y))), box, score];
+}
+
+let lastRender = 0;
+async function render() {
+  lastRender = Date.now();
+  const mine = ++ticket, m = location.hash.match(/^#match-(\d{4})-(\d+)$/), hash = location.hash.slice(1);
+  if (VIEWS[hash]) tab = hash;
+  $('top').replaceChildren(m ? h('button', { className: 'link', onclick: () => { location.hash = tab; } }, '‹ Back') : h('h1', {}, 'Norwich City'));
+  $('tabs').replaceChildren(...TABS.map(([id, name]) => h('button', { 'aria-current': !m && id === tab ? 'page' : null, onclick: () => { location.hash === '#' + id ? (scrollTo(0, 0), render()) : location.hash = id; } }, name)));
+  const fixed = m ? [] : [
+    state.tip && !navigator.standalone && /iPhone|iPad/.test(navigator.userAgent) && h('div', { className: 'tip' }, h('b', {}, 'Add this to your Home Screen'),
+      h('p', {}, 'Tap the Share button in Safari, then "Add to Home Screen".'), h('button', { className: 'link', onclick: () => { state.tip = false; save(); render(); } }, 'Got it')),
+    tab !== 'fixtures' && picker(), tab !== 'fixtures' && year !== now && h('p', { className: 'date' }, "You're looking at a past season")].filter(Boolean);
+  $('main').replaceChildren(...fixed, h('p', { className: 'dim' }, 'Loading…'));
+  let body;
+  try { body = await (m ? match(+m[1], m[2]) : VIEWS[tab]()); }
+  catch (e) { console.warn(e); body = [h('p', { className: 'err' }, "Couldn't load this. Check your connection and try again."), h('button', { className: 'btn', onclick: render }, 'Try again')]; }
+  if (mine === ticket) $('main').replaceChildren(...fixed, ...body.filter(Boolean));
+}
+addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
+// Look for new results when the app is reopened, unless a match (perhaps a playing video) is open.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !location.hash.startsWith('#match-') && Date.now() - lastRender > 5 * MIN) { if (seasonYear() !== now) location.reload(); else render(); } });
+render();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

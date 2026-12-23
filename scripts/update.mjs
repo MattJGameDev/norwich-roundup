@@ -1,0 +1,48 @@
+// Runs hourly. Saves two files next to the app:
+//   videos.json  the official channel's highlights, because YouTube doesn't let web pages read its feed
+//   data.json    results, fixtures and tables, used whenever ESPN won't answer the phone directly
+import { readFile, writeFile } from 'node:fs/promises';
+import { schedule, merge, table, details, leagueSlug, seasonYear } from '../site/logic.js';
+
+async function saveVideos() {
+const FILE = new URL('../site/videos.json', import.meta.url), FEED = 'https://www.youtube.com/feeds/videos.xml?playlist_id=UULFzdkZv6--BWsUQ9rKUtQ1TQ';
+const plain = s => s.replace(/&(quot|lt|gt|amp|#39);/g, (_, x) => ({ quot: '"', lt: '<', gt: '>', amp: '&', '#39': "'" })[x]);
+const old = JSON.parse(await readFile(FILE, 'utf8').catch(() => '[]'));
+const r = await fetch(FEED); if (!r.ok) throw new Error(`YouTube feed: HTTP ${r.status}`);
+const pick = (s, tag) => s.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1] ?? '';
+const found = (await r.text()).split('<entry>').slice(1).map(e => ({ id: pick(e, 'yt:videoId'), title: plain(pick(e, 'title')), published: pick(e, 'published') })).filter(v => v.id && /highlights/i.test(v.title));
+for (const v of found) { // 200 means the owner lets the video play on other sites.
+  const known = old.find(o => o.id === v.id);
+  const s = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=' + v.id)}`).then(x => x.status, () => 0);
+  v.embed = s === 200 ? true : s === 401 || s === 403 ? false : known?.embed ?? false;
+}
+const all = [...new Map([...old, ...found].map(v => [v.id, v])).values()].sort((a, b) => b.published.localeCompare(a.published)).slice(0, 300);
+await writeFile(FILE, '[\n' + all.map(v => JSON.stringify(v)).join(',\n') + '\n]\n');
+console.log(`${found.length} highlights in the feed, ${all.length} saved`);
+}
+
+const API = 'https://site.api.espn.com/apis', TEAM = API + '/site/v2/sports/soccer/all/teams/381/schedule';
+async function espn(url) {
+  const r = await fetch(url, { headers: { 'User-Agent': 'NorwichRoundUp/1.0 (personal app)' } });
+  if (!r.ok) throw new Error(`HTTP ${r.status} from ${url}`); return r.json();
+}
+async function saveScores() {
+  const file = new URL('../site/data.json', import.meta.url), now = seasonYear();
+  const data = JSON.parse(await readFile(file, 'utf8').catch(() => '{"games":{},"tables":{},"details":{}}'));
+  for (let y = now; y > now - 5; y--) {
+    // A finished season is fetched twice: once when first needed and once after it ends.
+    if (y < now && data.games[y]?.length && data.games[y].every(g => g.done || g.off)) continue;
+    const urls = y === now ? [TEAM, TEAM + '?fixture=true'] : [`${TEAM}?season=${y}`];
+    const games = merge(...(await Promise.all(urls.map(espn))).map(schedule));
+    if (!games.length) continue;
+    data.games[y] = games; data.tables[y] = table(await espn(`${API}/v2/sports/soccer/${leagueSlug(games)}/standings?season=${y}`));
+  }
+  // Scorers for up to 25 matches a run, newest first, so older seasons fill in gradually.
+  const missing = Object.values(data.games).flat().filter(g => g.done && !data.details[g.id]).sort((a, b) => b.time - a.time).slice(0, 25);
+  for (const g of missing) try { data.details[g.id] = details(await espn(`${API}/site/v2/sports/soccer/all/summary?event=${g.id}`)); } catch (e) { console.warn(e.message); }
+  await writeFile(file, JSON.stringify(data, null, 0).replaceAll('},{', '},\n{') + '\n');
+  await writeFile(new URL('../site/checked.json', import.meta.url), JSON.stringify(Date.now()));
+  console.log(`${Object.values(data.games).flat().length} games, ${Object.keys(data.tables).length} tables, ${Object.keys(data.details).length} match details`);
+}
+// Each source stands alone: if one fails, the other still updates and the last good copy stays.
+for (const job of [saveVideos, saveScores]) await job().catch(e => { console.error(e.message); process.exitCode = 1; });

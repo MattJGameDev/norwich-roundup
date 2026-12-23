@@ -1,0 +1,29 @@
+name: Update and publish
+on:
+  push: { branches: [main] }
+  schedule: [{ cron: '23 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: write, pages: write, id-token: write }
+concurrency: { group: site }
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test test/logic.test.mjs
+      - name: Look for new results and highlights
+        run: node scripts/update.mjs
+        continue-on-error: true
+      - name: Save them
+        run: |
+          git add site/videos.json site/data.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update results and highlights"
+          git push
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - uses: actions/deploy-pages@v4
+        id: deploy
