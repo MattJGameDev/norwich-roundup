@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord } from '../site/logic.js';
+import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -22,3 +22,13 @@ test('adds up player stats, shares tied places and skips zeros', () => {
   assert.deepEqual(leaders(s.players, p => p[2]).map(r => [r.name, r.place]), [['A', 1], ['C', 1]]);
 });
 test('team record', () => assert.deepEqual(teamRecord([{ done: true, atHome: false, hs: '0', as: '2', outcome: 'W' }, { done: false }]), { played: 1, W: 1, D: 0, L: 0, scored: 2, conceded: 0, clean: 1 }));
+test('knows when a match is on', () => {
+  const m = 6e4, x = { time: 1e9 };
+  assert.ok(!inPlay(x, 1e9 - 20 * m)); assert.ok(inPlay(x, 1e9 + 60 * m)); assert.ok(!inPlay({ ...x, done: true }, 1e9 + 60 * m)); assert.ok(!inPlay({ ...x, off: true }, 1e9 + 60 * m)); assert.ok(!inPlay(x, 1e9 + 300 * m));
+});
+test('reads the live feed newest first and marks key moments', () => {
+  const side = (homeAway, displayName, score) => ({ homeAway, score, team: { displayName } }), play = type => ({ type: { type }, team: { displayName: 'Norwich City' } });
+  const f = liveFeed({ header: { competitions: [{ status: { type: { state: 'in', detail: "67'" } }, competitors: [side('home', 'Norwich City', '1'), side('away', 'Stoke City', '0')] }] },
+    commentary: [{ sequence: 1, text: 'Corner', play: play('corner-awarded') }, { sequence: 2, text: 'Goal!', play: play('goal---header') }, { sequence: 3, text: 'Kick', play: play('goal-kick') }] });
+  assert.equal(f.clock, "67'"); assert.equal(f.hs, '1'); assert.deepEqual(f.lines.map(l => l.kind), ['', 'goal', '']); assert.ok(f.lines[1].us);
+});

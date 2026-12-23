@@ -3,7 +3,7 @@
 //   data.json    results, fixtures, tables and player stats, used whenever ESPN won't answer the phone directly
 // data/players.json keeps each match's player numbers, which the season stats are added up from.
 import { readFile, writeFile } from 'node:fs/promises';
-import { schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats } from '../site/logic.js';
+import { schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats, inPlay } from '../site/logic.js';
 
 async function saveVideos() {
 const FILE = new URL('../site/videos.json', import.meta.url), FEED = 'https://www.youtube.com/feeds/videos.xml?playlist_id=UULFzdkZv6--BWsUQ9rKUtQ1TQ';
@@ -34,7 +34,8 @@ async function saveScores() {
     // A finished season is fetched twice: once when first needed and once after it ends.
     if (y < now && data.games[y]?.length && data.games[y].every(g => g.done || g.off)) continue;
     const urls = y === now ? [TEAM, TEAM + '?fixture=true'] : [`${TEAM}?season=${y}`];
-    const games = merge(...(await Promise.all(urls.map(espn))).map(schedule));
+    // Keep a match that's being played even if ESPN has it between its fixtures and results lists.
+    const games = merge((data.games[y] || []).filter(g => inPlay(g)), ...(await Promise.all(urls.map(espn))).map(schedule));
     if (!games.length) continue;
     data.games[y] = games; data.tables[y] = table(await espn(`${API}/v2/sports/soccer/${leagueSlug(games)}/standings?season=${y}`));
   }

@@ -1,4 +1,4 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, inPlay, liveFeed, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
@@ -14,7 +14,7 @@ function h(tag, props = {}, ...kids) {
 
 // Saved on this phone only.
 const saved = (() => { try { return JSON.parse(localStorage.getItem('norwich')) || {}; } catch { return {}; } })();
-const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true };
+const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true, follow: saved.follow || [], every: saved.every ?? false };
 const save = () => { try { localStorage.setItem('norwich', JSON.stringify({ ...state, viewed: [...state.viewed] })); } catch { /* private browsing */ } };
 
 let tab = 'results', year = seasonYear(), checked = null, ticket = 0;
@@ -38,7 +38,8 @@ async function games(y) {
   if (y !== now) { const past = (await copy().catch(() => null))?.games[y]; if (past) return past; }
   const urls = y === now ? [`${SOCCER}/teams/381/schedule`, `${SOCCER}/teams/381/schedule?fixture=true`] : [`${SOCCER}/teams/381/schedule?season=${y}`];
   let all;
-  try { all = merge(...(await Promise.all(urls.map(u => direct(u, y === now ? 5 * MIN : 1e9)))).map(schedule)); checked = Date.now(); }
+  const playing = async () => (await copy().catch(() => null))?.games[y]?.filter(g => inPlay(g)) || [];
+  try { all = merge(await playing(), ...(await Promise.all(urls.map(u => direct(u, y === now ? 5 * MIN : 1e9)))).map(schedule)); checked = Date.now(); }
   catch (e) {
     all = (await copy()).games[y]; if (!all) throw e;
     checked = await get('checked.json', 10 * MIN).catch(() => null);
@@ -62,7 +63,11 @@ const hidden = g => state.hide && g.done && seasonYear(new Date(g.time)) === now
 const title = g => `${g.home} v ${g.away}`, result = g => `${g.home} ${g.hs}–${g.as} ${g.away}`;
 const dots = (...a) => a.filter(Boolean).join('  ·  ');
 
+const watching = g => !state.hide || state.follow.includes(g.id);
 function card(g) {
+  if (inPlay(g)) return h('button', { className: 'card new', onclick: () => { location.hash = `match-${now}-${g.id}`; } },
+    h('div', { className: 'row' }, h('span', { className: 'date' }, `Kick-off ${clock(g.time)}`), h('span', { className: 'pill L' }, g.time > Date.now() ? 'Starting soon' : 'Live')),
+    h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(g.league, g.round, 'Tap to follow live')));
   const past = seasonYear(new Date(g.time)) !== now;
   if (g.done) {
     const hid = hidden(g);
@@ -71,7 +76,7 @@ function card(g) {
       h('h3', {}, hid ? title(g) : result(g)),
       h('p', { className: 'dim' }, dots(g.league, g.round, !past && ago(g.time), hid ? 'Tap to see the result' : !past && state.viewed.has(g.id) && '✓ Viewed')));
   }
-  const when = g.off ? 'Postponed' : g.time < Date.now() ? 'Kicked off, result after full time' : g.timeKnown ? `${clock(g.time)} your time` : 'Time to be confirmed';
+  const when = g.off ? 'Postponed' : g.time < Date.now() ? 'Waiting for the result' : g.timeKnown ? `${clock(g.time)} your time` : 'Time to be confirmed';
   return h('div', { className: 'card' },
     h('div', { className: 'row' }, h('span', { className: 'date' }, full(g.time)), h('span', { className: 'pill ' + (g.atHome ? 'Home' : '') }, g.atHome ? 'Home' : 'Away')),
     h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(when, g.league, g.round, ago(g.time))));
@@ -103,8 +108,9 @@ function board([name, value], list) {
 
 const VIEWS = {
   async results() {
-    const list = (await games(year)).filter(g => g.done).reverse(), current = year === now;
+    const all = await games(year), list = all.filter(g => g.done).reverse(), current = year === now;
     return [
+      ...(current ? all.filter(g => inPlay(g)).map(card) : []),
       current && h('div', { className: 'row' }, h('span', { className: 'dim' }, checked ? `Updated ${ago(checked).toLowerCase()} at ${clock(checked)}` : 'Showing saved results'), h('button', { className: 'link', onclick: () => { memory.clear(); live = true; render(); } }, 'Check now')),
       current && h('label', { className: 'row' }, 'Hide new scores until I open them',
         h('input', { type: 'checkbox', id: 'hide', checked: state.hide, onchange: e => { state.hide = e.target.checked; save(); render(); } })),
@@ -116,6 +122,8 @@ const VIEWS = {
   },
   async table() {
     const all = await games(year), hide = spoiler(all, 'table'); if (hide) return hide;
+    if (!peek && all.some(g => inPlay(g) && !watching(g))) return [h('div', { className: 'card' }, h('h3', {}, 'Norwich are playing now'),
+      h('p', { className: 'dim' }, 'The table may move during the match and give the score away.'), h('button', { className: 'btn', onclick: () => { peek = true; render(); } }, 'Show the table anyway'))];
     const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(`${API}/v2/sports/soccer/${leagueSlug(all)}/standings?season=${year}`, 5 * MIN));
     const t = year === now ? await fresh().catch(saved) : await saved().catch(() => null) || await fresh();
     if (!t) throw new Error('no table');
@@ -146,9 +154,53 @@ const VIEWS = {
   },
 };
 
+let peek = false, tick = null;
+const ICONS = { goal: '⚽', red: '🟥', yellow: '🟨', sub: '🔁', var: '📺', penalty: '❗', break: '⏱' }, EVERY = 30;
+/** Score and written commentary, refreshed while the page is open. */
+function liveView(g, mine) {
+  const box = h('div'), status = h('p', { className: 'dim' }, 'Loading the live feed…'), again = h('div'); let feed = null, timer;
+  const draw = () => {
+    const all = state.every, lines = feed.lines.filter(l => all || l.kind);
+    const pick = (on, text) => h('button', { className: 'chip' + (state.every === on ? ' on' : ''), 'aria-pressed': String(state.every === on), onclick: () => { state.every = on; save(); draw(); } }, text);
+    box.replaceChildren(
+      h('div', { className: 'card score' }, h('p', { className: 'date' }, feed.clock), h('div', { className: 'sides' }, h('span', {}, feed.home), h('b', { 'aria-live': 'polite' }, feed.state === 'pre' ? 'v' : `${feed.hs}–${feed.as}`), h('span', {}, feed.away)), feed.pens && h('p', {}, feed.pens)),
+      h('div', { className: 'chips' }, pick(false, 'Key moments'), pick(true, 'Everything')),
+      ...(lines.length ? lines.map(l => h('div', { className: 'line ' + l.kind + (l.us ? ' ours' : '') }, h('b', {}, l.time), h('span', {}, (ICONS[l.kind] ? ICONS[l.kind] + ' ' : '') + l.text)))
+        : [h('p', { className: 'dim' }, feed.state === 'pre' ? 'Updates will appear here from kick-off.' : 'No key moments yet.')]));
+  };
+  const load = async () => {
+    clearTimeout(timer); if (mine !== ticket) { if (tick === load) tick = null; return; }
+    if (document.hidden) return; // picks up again when the app is reopened
+    try {
+      const r = await fetch(`${SOCCER}/summary?event=${g.id}`, { cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const next = liveFeed(await r.json()); if (mine !== ticket) return;
+      feed = next; draw(); again.replaceChildren();
+      if (feed.state === 'post') {
+        if (feed.finished) { state.viewed.add(g.id); state.follow = state.follow.filter(x => x !== g.id); save(); }
+        status.textContent = 'This match has finished.'; memory.clear(); tick = null; return;
+      }
+      status.textContent = `Updated at ${fmt({ hour: '2-digit', minute: '2-digit', second: '2-digit' })(Date.now())}. Checks every ${EVERY} seconds.`;
+    } catch (e) {
+      console.warn(e); if (mine !== ticket) return;
+      status.textContent = feed ? "Can't get updates right now, so this may be out of date. Still trying." : "Live updates aren't available on this phone right now. Still trying.";
+      again.replaceChildren(h('button', { className: 'btn alt', onclick: load }, 'Try now'));
+    }
+    clearTimeout(timer); timer = setTimeout(load, EVERY * 1000);
+  };
+  tick = load; load();
+  return [status, again, box];
+}
+
 async function match(y, id) {
+  const mine = ticket;
   const g = (await games(y)).find(x => x.id === id);
   if (!g) return [h('p', {}, 'Match not found.')];
+  if (inPlay(g)) {
+    const top = [h('p', { className: 'date' }, full(g.time)), h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(`Kick-off ${clock(g.time)} your time`, g.league, g.round))];
+    if (watching(g)) return mine === ticket ? [...top, ...liveView(g, mine)] : top;
+    return [...top, h('button', { className: 'btn', onclick: () => { state.follow = [g.id]; save(); render(); } }, 'Follow live'),
+      h('p', { className: 'dim' }, "This shows the score and written updates as the match is played. If you'd rather wait, leave it and the result will stay hidden until you open it.")];
+  }
   const box = h('div'), score = h('div'), v = findVideo(g, await videos());
   const out = (url, text, alt) => h('a', { className: 'btn' + (alt ? ' alt' : ''), href: url, target: '_blank', rel: 'noopener' }, text);
   if (!v) box.append(...(Date.now() - g.time < 4 * 864e5 ? [h('p', { className: 'dim' }, 'Official highlights not found yet. Check back later.')] : []), out(searchUrl(g), 'Find highlights on the official channel'));
@@ -187,6 +239,6 @@ async function render() {
 }
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 // Look for new results when the app is reopened, unless a match (perhaps a playing video) is open.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !location.hash.startsWith('#match-') && Date.now() - lastRender > 5 * MIN) { if (seasonYear() !== now) location.reload(); else render(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && tick) tick(); if (!document.hidden && !location.hash.startsWith('#match-') && Date.now() - lastRender > 5 * MIN) { if (seasonYear() !== now) location.reload(); else render(); } });
 render();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

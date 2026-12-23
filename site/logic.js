@@ -59,6 +59,27 @@ export function details(json) {
   return lines;
 }
 
+/** True from just before kick-off until the result is in (or long enough for extra time and penalties). */
+export const inPlay = (g, now = Date.now()) => !g.done && !g.off && now > g.time - 10 * 6e4 && now < g.time + 3.5 * 36e5;
+
+const KINDS = [['goal', /^(goal(?!-kick)|own-goal|penalty---scored)/], ['red', /red-card/], ['yellow', /yellow-card/], ['sub', /substitution/], ['var', /^var/], ['penalty', /^penalty/], ['break', /half|start-(extra|2nd)|end-(regular|extra)|shootout/]];
+/** The state of a match and its written commentary, newest first. */
+export function liveFeed(json) {
+  const c = json.header?.competitions?.[0]; if (!c) throw new Error('no match data');
+  const side = h => c.competitors?.find(x => x.homeAway === h), type = c.status?.type || {}, d = type.detail || '';
+  const ph = side('home')?.shootoutScore, pa = side('away')?.shootoutScore;
+  return {
+    state: type.state || 'pre', finished: !!type.completed,
+    clock: type.state === 'pre' ? 'Not started yet' : d === 'HT' ? 'Half-time' : d === 'FT' ? 'Full time' : d === 'AET' ? 'After extra time' : d || c.status?.displayClock || '',
+    home: side('home')?.team?.displayName || '', away: side('away')?.team?.displayName || '', hs: String(side('home')?.score ?? 0), as: String(side('away')?.score ?? 0),
+    pens: ph != null && pa != null ? `${ph}–${pa} on penalties` : '',
+    lines: (json.commentary || []).map((x, i) => {
+      const t = x.play?.type?.type || '';
+      return { order: x.sequence ?? i, time: x.time?.displayValue || '', text: x.text || '', kind: KINDS.find(k => k[1].test(t))?.[0] || (/^(first|second) half begins|^match ends/i.test(x.text || '') ? 'break' : ''), us: x.play?.team?.displayName === 'Norwich City' };
+    }).filter(x => x.text).sort((a, b) => b.order - a.order),
+  };
+}
+
 /** What each saved player number means, in order. */
 export const FIELDS = ['appearances', 'totalGoals', 'goalAssists', 'shotsOnTarget', 'yellowCards', 'redCards', 'saves'];
 /** Norwich players who took part in one match: { name: [numbers in FIELDS order] }. Null if there's no team sheet. */
