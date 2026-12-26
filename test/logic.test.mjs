@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed } from '../site/logic.js';
+import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -36,4 +36,11 @@ test('tops up saved stats without counting a match twice', () => {
   const base = seasonStats([{ id: '1', done: true }], { 1: { A: [1, 2] } });
   const s = seasonStats([{ id: '1', done: true }, { id: '2', done: true }], { 1: { A: [1, 2] }, 2: { A: [1, 1], B: [1, 0] } }, base);
   assert.equal(s.matches, 2); assert.deepEqual(s.players, [['A', 2, 3], ['B', 1, 0]]);
+});
+test('match stats: possession totals 100 and free kicks come from the commentary', () => {
+  const team = (homeAway, displayName, p) => ({ homeAway, team: { displayName }, statistics: [{ name: 'possessionPct', displayValue: p }, { name: 'totalPasses', displayValue: '200' }, { name: 'accuratePasses', displayValue: '150' }] });
+  const j = { boxscore: { teams: [team('home', 'Norwich City', '36.5'), team('away', 'Stoke City', '63.5')] }, commentary: [{ text: 'A (Norwich City) wins a free kick on the left wing.' }, { text: 'Foul by B (Stoke City).' }] };
+  const by = Object.fromEntries(matchStats(j).map(r => [r.label, [r.home, r.away]]));
+  assert.equal(by.Possession[0] + by.Possession[1], 100); assert.deepEqual(by['Free kicks won'], [1, 0]); assert.deepEqual(by['Passes completed'], [75, 75]);
+  assert.deepEqual(matchStats({}), []);
 });

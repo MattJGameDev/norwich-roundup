@@ -63,6 +63,28 @@ export function details(json) {
 export const inPlay = (g, now = Date.now()) => !g.done && !g.off && now > g.time - 10 * 6e4 && now < g.time + 3.5 * 36e5;
 
 const KINDS = [['goal', /^(goal(?!-kick)|own-goal|penalty---scored)/], ['red', /red-card/], ['yellow', /yellow-card/], ['sub', /substitution/], ['var', /^var/], ['penalty', /^penalty/], ['break', /half|start-(extra|2nd)|end-(regular|extra)|shootout/]];
+const NUMBERS = [['Shots', 'totalShots'], ['Shots on target', 'shotsOnTarget'], ['Own shots blocked', 'blockedShots'], ['Corners', 'wonCorners'], ['Free kicks won', 'freeKicks'], ['Fouls', 'foulsCommitted'], ['Offsides', 'offsides'], ['Yellow cards', 'yellowCards'], ['Red cards', 'redCards'], ['Saves', 'saves'], ['Passes', 'totalPasses'], ['Passes completed', 'passRate', '%'], ['Tackles won', 'effectiveTackles'], ['Interceptions', 'interceptions'], ['Clearances', 'totalClearance']];
+/** Team numbers for one match, home then away: [{ label, home, away, unit }]. Empty if there are none. */
+export function matchStats(json) {
+  const teams = json.boxscore?.teams || [], read = side => {
+    const t = teams.find(x => x.homeAway === side); if (!t?.statistics?.length) return null;
+    const s = Object.fromEntries(t.statistics.map(x => [x.name, parseFloat(x.displayValue)]));
+    if (s.totalPasses) s.passRate = Math.round(s.accuratePasses / s.totalPasses * 100);
+    // ESPN has no free kick total, but its commentary records each one.
+    const lines = json.commentary || [], won = lines.filter(x => /\) wins a free kick/.test(x.text || ''));
+    if (won.length) s.freeKicks = won.filter(x => x.text.includes(`(${t.team?.displayName}) wins a free kick`)).length;
+    return s;
+  };
+  const home = read('home'), away = read('away'); if (!home || !away) return [];
+  const rows = [['Possession', 'possessionPct', '%'], ...NUMBERS].filter(([, k]) => Number.isFinite(home[k]) && Number.isFinite(away[k]))
+    .map(([label, k, unit = '']) => ({ label, home: Math.round(home[k]), away: Math.round(away[k]), unit }));
+  if (rows[0]?.label === 'Possession') { if (home.possessionPct + away.possessionPct > 0) rows[0].away = 100 - rows[0].home; else rows.shift(); }
+  return rows;
+}
+export function venue(json) {
+  const g = json.gameInfo || {}; return [g.venue?.fullName, g.attendance > 0 && `Attendance ${g.attendance.toLocaleString('en-GB')}`].filter(Boolean);
+}
+
 /** The state of a match and its written commentary, newest first. */
 export function liveFeed(json) {
   const c = json.header?.competitions?.[0]; if (!c) throw new Error('no match data');

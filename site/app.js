@@ -1,4 +1,4 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, venue, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
@@ -14,7 +14,7 @@ function h(tag, props = {}, ...kids) {
 
 // Saved on this phone only.
 const saved = (() => { try { return JSON.parse(localStorage.getItem('norwich')) || {}; } catch { return {}; } })();
-const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true, follow: saved.follow || [], every: saved.every ?? false };
+const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true, follow: saved.follow || [], view: saved.view || 'key' };
 const save = () => { try { localStorage.setItem('norwich', JSON.stringify({ ...state, viewed: [...state.viewed] })); } catch { /* private browsing */ } };
 
 let tab = 'results', year = seasonYear(), checked = null, ticket = 0;
@@ -164,25 +164,43 @@ const VIEWS = {
 
 let peek = false, tick = null;
 const ICONS = { goal: '⚽', red: '🟥', yellow: '🟨', sub: '🔁', var: '📺', penalty: '❗', break: '⏱' }, EVERY = 30;
+/** Home on the left, away on the right, with Norwich in yellow. */
+function statRows(rows, home) {
+  const ours = home === 'Norwich City';
+  return h('div', { className: 'card' }, rows.map(r => {
+    const sum = r.home + r.away, left = sum ? r.home / sum * 100 : 50, v = n => n + r.unit;
+    return h('div', { className: 'versus' }, h('div', { className: 'row' }, h('b', { className: ours ? 'us' : '' }, v(r.home)), h('span', {}, r.label), h('b', { className: ours ? '' : 'us' }, v(r.away))),
+      h('div', { className: 'split', 'aria-hidden': 'true' }, h('i', { className: ours && sum ? 'us' : '', style: `width:${left}%` }), h('i', { className: !ours && sum ? 'us' : '', style: `width:${100 - left}%` })));
+  }));
+}
+/** The Key moments / Everything / Stats buttons and whichever is chosen. Newest first while playing, in order afterwards. */
+function matchViews(json, feed, view, choose) {
+  const chip = (id, text) => h('button', { className: 'chip' + (view === id ? ' on' : ''), 'aria-pressed': String(view === id), onclick: () => choose(id) }, text);
+  const chips = h('div', { className: 'chips' }, chip('key', 'Key moments'), chip('all', 'Everything'), chip('stats', 'Stats'));
+  if (view === 'stats') {
+    const rows = matchStats(json);
+    return [chips, rows.length ? h('div', { className: 'row names' }, h('span', {}, feed.home), h('span', {}, feed.away)) : null,
+      rows.length ? statRows(rows, feed.home) : h('p', { className: 'dim' }, feed.state === 'pre' ? 'Stats will appear here once the match starts.' : 'No stats available for this match.')].filter(Boolean);
+  }
+  const lines = feed.lines.filter(l => view === 'all' || l.kind); if (feed.finished) lines.reverse();
+  return [chips, ...(lines.length ? lines.map(l => h('div', { className: 'line ' + l.kind + (l.us ? ' ours' : '') }, h('b', {}, l.time), h('span', {}, (ICONS[l.kind] ? ICONS[l.kind] + ' ' : '') + l.text)))
+    : [h('p', { className: 'dim' }, feed.state === 'pre' ? 'Updates will appear here from kick-off.' : feed.finished ? 'No written updates for this match.' : 'No key moments yet.')])];
+}
 /** Score and written commentary, refreshed while the page is open. */
 function liveView(g, mine) {
-  const box = h('div'), status = h('p', { className: 'dim' }, 'Loading the live feed…'), again = h('div'); let feed = null, timer;
+  const box = h('div'), status = h('p', { className: 'dim' }, 'Loading the live feed…'), again = h('div'); let feed = null, json = null, timer;
   const draw = () => {
-    const all = state.every, lines = feed.lines.filter(l => all || l.kind);
-    const pick = (on, text) => h('button', { className: 'chip' + (state.every === on ? ' on' : ''), 'aria-pressed': String(state.every === on), onclick: () => { state.every = on; save(); draw(); } }, text);
     box.replaceChildren(
       h('div', { className: 'card score' }, h('p', { className: 'date' }, feed.clock), h('div', { className: 'sides' }, h('span', {}, feed.home), h('b', { 'aria-live': 'polite' }, feed.state === 'pre' ? 'v' : `${feed.hs}–${feed.as}`), h('span', {}, feed.away)), feed.pens && h('p', {}, feed.pens)),
-      h('div', { className: 'chips' }, pick(false, 'Key moments'), pick(true, 'Everything')),
-      ...(lines.length ? lines.map(l => h('div', { className: 'line ' + l.kind + (l.us ? ' ours' : '') }, h('b', {}, l.time), h('span', {}, (ICONS[l.kind] ? ICONS[l.kind] + ' ' : '') + l.text)))
-        : [h('p', { className: 'dim' }, feed.state === 'pre' ? 'Updates will appear here from kick-off.' : 'No key moments yet.')]));
+      ...matchViews(json, feed, state.view, v => { state.view = v; save(); draw(); }));
   };
   const load = async () => {
     clearTimeout(timer); if (mine !== ticket) { if (tick === load) tick = null; return; }
     if (document.hidden) return; // picks up again when the app is reopened
     try {
       const r = await fetch(`${SOCCER}/summary?event=${g.id}`, { cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const next = liveFeed(await r.json()); if (mine !== ticket) return;
-      feed = next; draw(); again.replaceChildren();
+      const data = await r.json(), next = liveFeed(data); if (mine !== ticket) return;
+      feed = next; json = data; draw(); again.replaceChildren();
       if (feed.state === 'post') {
         if (feed.finished) { state.viewed.add(g.id); state.follow = state.follow.filter(x => x !== g.id); save(); }
         status.textContent = 'This match has finished.'; memory.clear(); tick = null; return;
@@ -219,9 +237,14 @@ async function match(y, id) {
   } }, '▶ Play highlights'), hidden(g) && h('p', { className: 'dim' }, 'The video title may show the score.'));
   const reveal = async () => {
     state.viewed.add(g.id); save();
-    const lines = h('div', {}, h('p', { className: 'dim' }, 'Loading details…'));
-    score.replaceChildren(h('div', { className: 'card' }, h('div', { className: 'row' }, h('h3', {}, result(g)), h('span', { className: 'pill ' + g.outcome }, WORDS[g.outcome])), lines));
-    try { lines.replaceChildren(...((await copy().catch(() => null))?.details[g.id] || details(await get(`${SOCCER}/summary?event=${g.id}`, 1e9))).map(t => h('p', {}, t))); }
+    const lines = h('div', {}, h('p', { className: 'dim' }, 'Loading details…')), more = h('div');
+    score.replaceChildren(h('div', { className: 'card' }, h('div', { className: 'row' }, h('h3', {}, result(g)), h('span', { className: 'pill ' + g.outcome }, WORDS[g.outcome])), lines), more);
+    try {
+      const json = await direct(`${SOCCER}/summary?event=${g.id}`, 10 * MIN), feed = liveFeed(json);
+      const show = view => more.replaceChildren(h('h2', {}, 'Match round-up'), ...matchViews(json, feed, view, show));
+      lines.replaceChildren(...details(json).map(t => h('p', {}, t)), h('p', { className: 'dim' }, dots(...venue(json)))); show('stats'); return;
+    } catch (e) { console.warn(e); more.replaceChildren(h('p', { className: 'dim' }, "The full round-up can't be loaded right now."), h('button', { className: 'btn alt', onclick: () => { live = true; reveal(); } }, 'Try again')); }
+    try { const d = (await copy()).details[g.id]; if (!d) throw new Error('not saved'); lines.replaceChildren(...d.map(t => h('p', {}, t))); }
     catch { lines.replaceChildren(h('p', { className: 'err' }, "Couldn't load the details. Check your connection.")); }
   };
   if (hidden(g)) score.append(h('button', { className: 'btn alt', onclick: reveal }, 'Show result')); else reveal();
