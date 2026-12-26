@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups } from '../site/logic.js';
+import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -52,4 +52,12 @@ test('line-ups: Norwich first, grouped by position, with substitutions', () => {
   const [us, them] = lineups(j);
   assert.ok(us.us); assert.equal(them.team, 'Stoke City'); assert.deepEqual(us.lines.map(l => [l.name, l.players.length]), [['Goalkeeper', 1], ['Defenders', 2], ['Midfielders', 2]]);
   assert.deepEqual(us.used[0].on, { time: "69'", for: 'P4' }); assert.equal(us.lines[2].players.find(x => x.name === 'P4').off.time, "69'"); assert.equal(us.unused.length, 1); assert.deepEqual(lineups({}), []);
+});
+test('pitch: every formation places all 11 once, and unknown ones fall back to the list', () => {
+  for (const [name, rows] of Object.entries(SHAPES)) {
+    assert.deepEqual(rows.flat().sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], name);
+    assert.equal(rows.slice(1).map(r => r.length).join('-'), name);
+  }
+  const eleven = Array.from({ length: 11 }, (_, i) => ({ place: i + 1 })), at = Object.fromEntries(onPitch('4-2-3-1', eleven).map(s => [s.player.place, s]));
+  assert.ok(at[3].x < at[6].x && at[5].x < at[2].x && at[9].y > at[10].y); assert.equal(onPitch('9-0-1', eleven), null);
 });

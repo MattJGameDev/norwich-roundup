@@ -82,7 +82,24 @@ export function matchStats(json) {
   return rows;
 }
 const LINES = [['Goalkeeper', /^G/], ['Defenders', /B$|^(CD|SW)|^D(-|$)/], ['Midfielders', /M/], ['Forwards', /./]];
-/** Both teams' line-ups, Norwich first: [{ team, formation, lines: [{ name, players }], used, unused }]. */
+// ESPN numbers the 11 positions differently in each formation. Rows run from defence to attack, each from left to right.
+export const SHAPES = Object.fromEntries(Object.entries({
+  '4-2-3-1': '3 6 5 2|4 8|11 10 7|9', '4-3-3': '3 6 5 2|8 4 7|11 9 10', '3-4-2-1': '4 5 6|3 8 7 2|11 10|9', '4-4-2': '3 6 5 2|11 8 4 7|9 10',
+  '4-1-4-1': '3 6 5 2|4|11 10 8 7|9', '3-4-3': '4 5 6|3 8 7 2|11 9 10', '3-1-4-2': '6 4 5|8|3 11 7 2|10 9', '5-4-1': '3 4 5 6 2|11 10 8 7|9',
+  '4-1-2-1-2': '3 6 5 2|4|11 7|8|9 10', '3-4-1-2': '4 5 6|3 8 7 2|9|11 10', '5-3-2': '3 4 5 6 2|11 8 7|9 10', '4-4-1-1': '3 6 5 2|11 8 4 7|10|9',
+  '3-5-2': '4 5 6|3 8 11 7 2|9 10', '4-1-3-2': '3 6 5 2|4|11 8 7|10 9', '4-2-2-2': '3 6 5 2|8 4|11 7|9 10', '4-5-1': '3 6 5 2|11 8 10 4 7|9',
+}).map(([k, v]) => [k, ['1', ...v.split('|')].map(r => r.split(' ').map(Number))]));
+const ACROSS = { 1: [50], 2: [34, 66], 3: [20, 50, 80], 4: [12, 37, 63, 88], 5: [10, 30, 50, 70, 90] };
+/** Where each starter stands, as percentages from the left and the bottom. Null if the formation isn't one we know. */
+export function onPitch(formation, starters) {
+  const rows = SHAPES[formation]; if (!rows || starters.length !== 11) return null;
+  const spots = rows.flatMap((row, r) => row.map((place, i) => {
+    const y = r / (rows.length - 1), wide = r === 1 && row.length > 3 && (i === 0 || i === row.length - 1);
+    return { player: starters.find(p => p.place === place), x: 50 + (ACROSS[row.length][i] - 50) * (1 - y * .14), y: y * 100 + (wide ? 4 : 0) };
+  }));
+  return spots.every(s => s.player) ? spots : null;
+}
+/** Both teams' line-ups, Norwich first: [{ team, formation, pitch, lines: [{ name, players }], used, unused }]. */
 export function lineups(json) {
   const events = json.keyEvents || [], id = a => a?.id ?? a?.displayName, at = e => e.clock?.displayValue || '';
   const subs = events.filter(e => e.type?.type === 'substitution' && e.participants?.length >= 2).map(e => ({ on: e.participants[0].athlete, off: e.participants[1].athlete, time: at(e) }));
@@ -91,15 +108,16 @@ export function lineups(json) {
     const all = r.roster.map(p => {
       const s = Object.fromEntries((p.stats || []).map(x => [x.name, x.value || 0])), me = id(p.athlete), on = subs.find(x => id(x.on) === me), off = subs.find(x => id(x.off) === me);
       return {
-        name: p.athlete?.displayName || '', number: p.jersey || '', starter: !!p.starter, pos: p.position?.abbreviation || '',
+        name: p.athlete?.displayName || '', short: p.athlete?.lastName || p.athlete?.displayName || '', place: Number(p.formationPlace) || 0, number: p.jersey || '', starter: !!p.starter, pos: p.position?.abbreviation || '',
         goals: s.totalGoals || scored.filter(e => e.scoringPlay && !e.ownGoal && !e.shootout && id(e.participants?.[0]?.athlete) === me).length,
         yellow: s.yellowCards > 0, red: s.redCards > 0,
         on: p.subbedIn || on ? { time: on?.time || '', for: on?.off?.displayName || '' } : null, off: p.subbedOut || off ? { time: off?.time || '' } : null,
       };
     });
     const first = all.filter(p => p.starter), minute = p => { const [a, b] = p.on.time.split('+').map(x => parseInt(x)); return (a || 999) + (b || 0) / 100; };
+    for (const p of first) if (first.some(q => q !== p && q.short === p.short) && p.short !== p.name) p.label = `${p.name[0]}. ${p.short}`;
     return {
-      team: r.team?.displayName || '', us: r.team?.id === TEAM, formation: r.formation || '',
+      pitch: onPitch(r.formation, first), team: r.team?.displayName || '', us: r.team?.id === TEAM, formation: r.formation || '',
       lines: LINES.map(([name], i) => ({ name, players: first.filter(p => LINES.findIndex(l => l[1].test(p.pos || '?')) === i) })).filter(l => l.players.length),
       used: all.filter(p => !p.starter && p.on).sort((a, b) => minute(a) - minute(b)), unused: all.filter(p => !p.starter && !p.on),
     };

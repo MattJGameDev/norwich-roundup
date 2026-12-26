@@ -177,8 +177,10 @@ function lineupCards(json) {
   const marks = p => [p.goals ? '⚽'.repeat(p.goals) : '', p.yellow && '🟨', p.red && '🟥'].filter(Boolean).join(' ');
   const row = p => h('div', { className: 'player' }, h('b', {}, p.number), h('span', {}, p.name, marks(p) && ` ${marks(p)}`,
     p.on && h('small', {}, `On ${p.on.time}${p.on.for ? ` for ${p.on.for}` : ''}`)), p.off && h('small', {}, `Off ${p.off.time}`));
+  const pitch = t => h('div', { className: 'pitch' + (t.us ? ' ours' : '') }, t.pitch.map(({ player: p, x, y }) => h('div', { className: 'spot' + (p.place === 1 ? ' keeper' : ''), style: `left:${x}%;bottom:${3 + y * .82}%` },
+    h('b', { className: 'shirt' }, p.number), h('span', { className: (p.label || p.short).length > 9 ? 'long' : '' }, p.label || p.short), h('small', {}, [marks(p), p.off && `↓${p.off.time}`].filter(Boolean).join(' ')))));
   return lineups(json).map(t => h('section', { className: 'card' }, h('div', { className: 'row' }, h('h3', { className: t.us ? 'us' : '' }, t.team), t.formation && h('span', { className: 'pill' }, t.formation)),
-    t.lines.map(l => [h('p', { className: 'group' }, l.name), ...l.players.map(row)]).flat(),
+    t.pitch ? pitch(t) : t.lines.map(l => [h('p', { className: 'group' }, l.name), ...l.players.map(row)]).flat(),
     t.used.length ? [h('p', { className: 'group' }, 'Substitutes used'), ...t.used.map(row)] : [],
     t.unused.length ? [h('p', { className: 'group' }, t.used.length ? 'Unused substitutes' : 'Substitutes'), h('p', { className: 'dim' }, t.unused.map(p => p.name).join(', '))] : []));
 }
