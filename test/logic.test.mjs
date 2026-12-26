@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats } from '../site/logic.js';
+import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -43,4 +43,13 @@ test('match stats: possession totals 100 and free kicks come from the commentary
   const by = Object.fromEntries(matchStats(j).map(r => [r.label, [r.home, r.away]]));
   assert.equal(by.Possession[0] + by.Possession[1], 100); assert.deepEqual(by['Free kicks won'], [1, 0]); assert.deepEqual(by['Passes completed'], [75, 75]);
   assert.deepEqual(matchStats({}), []);
+});
+test('line-ups: Norwich first, grouped by position, with substitutions', () => {
+  const p = (id, pos, starter, more = {}) => ({ starter, jersey: id, position: { abbreviation: pos }, athlete: { id, displayName: 'P' + id }, ...more });
+  const j = { rosters: [{ team: { id: '1', displayName: 'Stoke City' }, roster: [p('9', 'F', true)] },
+    { team: { id: '381', displayName: 'Norwich City' }, formation: '4-3-3', roster: [p('4', 'AM-L', true, { subbedOut: true }), p('1', 'G', true), p('2', 'CD-L', true), p('3', 'LB', true), p('7', 'DM', true), p('5', 'SUB', false, { subbedIn: true }), p('6', 'SUB', false)] }],
+    keyEvents: [{ type: { type: 'substitution' }, clock: { displayValue: "69'" }, participants: [{ athlete: { id: '5', displayName: 'P5' } }, { athlete: { id: '4', displayName: 'P4' } }] }] };
+  const [us, them] = lineups(j);
+  assert.ok(us.us); assert.equal(them.team, 'Stoke City'); assert.deepEqual(us.lines.map(l => [l.name, l.players.length]), [['Goalkeeper', 1], ['Defenders', 2], ['Midfielders', 2]]);
+  assert.deepEqual(us.used[0].on, { time: "69'", for: 'P4' }); assert.equal(us.lines[2].players.find(x => x.name === 'P4').off.time, "69'"); assert.equal(us.unused.length, 1); assert.deepEqual(lineups({}), []);
 });

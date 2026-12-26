@@ -81,6 +81,30 @@ export function matchStats(json) {
   if (rows[0]?.label === 'Possession') { if (home.possessionPct + away.possessionPct > 0) rows[0].away = 100 - rows[0].home; else rows.shift(); }
   return rows;
 }
+const LINES = [['Goalkeeper', /^G/], ['Defenders', /B$|^(CD|SW)|^D(-|$)/], ['Midfielders', /M/], ['Forwards', /./]];
+/** Both teams' line-ups, Norwich first: [{ team, formation, lines: [{ name, players }], used, unused }]. */
+export function lineups(json) {
+  const events = json.keyEvents || [], id = a => a?.id ?? a?.displayName, at = e => e.clock?.displayValue || '';
+  const subs = events.filter(e => e.type?.type === 'substitution' && e.participants?.length >= 2).map(e => ({ on: e.participants[0].athlete, off: e.participants[1].athlete, time: at(e) }));
+  const scored = json.header?.competitions?.[0]?.details || [];
+  return (json.rosters || []).filter(r => r.roster?.some(p => p.starter)).map(r => {
+    const all = r.roster.map(p => {
+      const s = Object.fromEntries((p.stats || []).map(x => [x.name, x.value || 0])), me = id(p.athlete), on = subs.find(x => id(x.on) === me), off = subs.find(x => id(x.off) === me);
+      return {
+        name: p.athlete?.displayName || '', number: p.jersey || '', starter: !!p.starter, pos: p.position?.abbreviation || '',
+        goals: s.totalGoals || scored.filter(e => e.scoringPlay && !e.ownGoal && !e.shootout && id(e.participants?.[0]?.athlete) === me).length,
+        yellow: s.yellowCards > 0, red: s.redCards > 0,
+        on: p.subbedIn || on ? { time: on?.time || '', for: on?.off?.displayName || '' } : null, off: p.subbedOut || off ? { time: off?.time || '' } : null,
+      };
+    });
+    const first = all.filter(p => p.starter), minute = p => { const [a, b] = p.on.time.split('+').map(x => parseInt(x)); return (a || 999) + (b || 0) / 100; };
+    return {
+      team: r.team?.displayName || '', us: r.team?.id === TEAM, formation: r.formation || '',
+      lines: LINES.map(([name], i) => ({ name, players: first.filter(p => LINES.findIndex(l => l[1].test(p.pos || '?')) === i) })).filter(l => l.players.length),
+      used: all.filter(p => !p.starter && p.on).sort((a, b) => minute(a) - minute(b)), unused: all.filter(p => !p.starter && !p.on),
+    };
+  }).sort((a, b) => b.us - a.us);
+}
 export function venue(json) {
   const g = json.gameInfo || {}; return [g.venue?.fullName, g.attendance > 0 && `Attendance ${g.attendance.toLocaleString('en-GB')}`].filter(Boolean);
 }

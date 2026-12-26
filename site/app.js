@@ -1,4 +1,4 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, venue, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
@@ -173,10 +173,22 @@ function statRows(rows, home) {
       h('div', { className: 'split', 'aria-hidden': 'true' }, h('i', { className: ours && sum ? 'us' : '', style: `width:${left}%` }), h('i', { className: !ours && sum ? 'us' : '', style: `width:${100 - left}%` })));
   }));
 }
-/** The Key moments / Everything / Stats buttons and whichever is chosen. Newest first while playing, in order afterwards. */
+function lineupCards(json) {
+  const marks = p => [p.goals ? '⚽'.repeat(p.goals) : '', p.yellow && '🟨', p.red && '🟥'].filter(Boolean).join(' ');
+  const row = p => h('div', { className: 'player' }, h('b', {}, p.number), h('span', {}, p.name, marks(p) && ` ${marks(p)}`,
+    p.on && h('small', {}, `On ${p.on.time}${p.on.for ? ` for ${p.on.for}` : ''}`)), p.off && h('small', {}, `Off ${p.off.time}`));
+  return lineups(json).map(t => h('section', { className: 'card' }, h('div', { className: 'row' }, h('h3', { className: t.us ? 'us' : '' }, t.team), t.formation && h('span', { className: 'pill' }, t.formation)),
+    t.lines.map(l => [h('p', { className: 'group' }, l.name), ...l.players.map(row)]).flat(),
+    t.used.length ? [h('p', { className: 'group' }, 'Substitutes used'), ...t.used.map(row)] : [],
+    t.unused.length ? [h('p', { className: 'group' }, t.used.length ? 'Unused substitutes' : 'Substitutes'), h('p', { className: 'dim' }, t.unused.map(p => p.name).join(', '))] : []));
+}
+/** The Key moments / Everything / Stats / Line-ups buttons and whichever is chosen. Newest first while playing, in order afterwards. */
 function matchViews(json, feed, view, choose) {
   const chip = (id, text) => h('button', { className: 'chip' + (view === id ? ' on' : ''), 'aria-pressed': String(view === id), onclick: () => choose(id) }, text);
-  const chips = h('div', { className: 'chips' }, chip('key', 'Key moments'), chip('all', 'Everything'), chip('stats', 'Stats'));
+  const chips = h('div', { className: 'chips' }, chip('key', 'Key moments'), chip('all', 'Everything'), chip('stats', 'Stats'), chip('teams', 'Line-ups'));
+  if (view === 'teams') {
+    const cards = lineupCards(json); return [chips, ...(cards.length ? cards : [h('p', { className: 'dim' }, feed.state === 'pre' ? 'Line-ups usually appear about an hour before kick-off.' : 'No line-ups available for this match.')])];
+  }
   if (view === 'stats') {
     const rows = matchStats(json);
     return [chips, rows.length ? h('div', { className: 'row names' }, h('span', {}, feed.home), h('span', {}, feed.away)) : null,
