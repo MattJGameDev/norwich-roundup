@@ -1,9 +1,10 @@
-// Runs hourly. Saves two files next to the app:
+// Runs hourly. Saves these files next to the app:
 //   videos.json  the official channel's highlights, because YouTube doesn't let web pages read its feed
+//   news.json    recent Norwich stories, because the BBC doesn't let web pages read its feed either
 //   data.json    results, fixtures, tables and player stats, used whenever ESPN won't answer the phone directly
 // data/players.json keeps each match's player numbers, which the season stats are added up from.
 import { readFile, writeFile } from 'node:fs/promises';
-import { schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats, inPlay } from '../site/logic.js';
+import { schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats, inPlay, bbcNews, espnNews, joinNews } from '../site/logic.js';
 
 async function saveVideos() {
 const FILE = new URL('../site/videos.json', import.meta.url), FEED = 'https://www.youtube.com/feeds/videos.xml?playlist_id=UULFzdkZv6--BWsUQ9rKUtQ1TQ';
@@ -50,5 +51,14 @@ async function saveScores() {
   await writeFile(new URL('../site/checked.json', import.meta.url), JSON.stringify(Date.now()));
   console.log(`${Object.values(data.games).flat().length} games, ${Object.keys(data.tables).length} tables, ${Object.keys(data.details).length} match details`);
 }
+async function saveNews() {
+  const file = new URL('../site/news.json', import.meta.url), old = JSON.parse(await readFile(file, 'utf8').catch(() => '[]'));
+  const bbc = async () => { const r = await fetch('https://feeds.bbci.co.uk/sport/football/teams/norwich-city/rss.xml'); if (!r.ok) throw new Error(`BBC feed: HTTP ${r.status}`); return bbcNews(await r.text()); };
+  const got = await Promise.allSettled([bbc(), espn(`${API}/site/v2/sports/soccer/all/news?team=381&limit=30`).then(espnNews)]);
+  const all = joinNews(old, ...got.filter(r => r.status === 'fulfilled').map(r => r.value)).slice(0, 80);
+  await writeFile(file, '[\n' + all.map(s => JSON.stringify(s)).join(',\n') + '\n]\n');
+  console.log(`${got.map(r => r.value?.length ?? 'no').join(' BBC and ')} ESPN stories, ${all.length} saved`);
+  const bad = got.find(r => r.status === 'rejected'); if (bad) throw bad.reason;
+}
 // Each source stands alone: if one fails, the other still updates and the last good copy stays.
-for (const job of [saveVideos, saveScores]) await job().catch(e => { console.error(e.message); process.exitCode = 1; });
+for (const job of [saveVideos, saveNews, saveScores]) await job().catch(e => { console.error(e.message); process.exitCode = 1; });

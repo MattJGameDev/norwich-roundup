@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES } from '../site/logic.js';
+import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES, bbcNews, espnNews, joinNews, mightSpoil } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -60,4 +60,12 @@ test('pitch: every formation places all 11 once, and unknown ones fall back to t
   }
   const eleven = Array.from({ length: 11 }, (_, i) => ({ place: i + 1 })), at = Object.fromEntries(onPitch('4-2-3-1', eleven).map(s => [s.player.place, s]));
   assert.ok(at[3].x < at[6].x && at[5].x < at[2].x && at[9].y > at[10].y); assert.equal(onPitch('9-0-1', eleven), null);
+});
+test('news: reads both sources, keeps Norwich stories and spots possible spoilers', () => {
+  const xml = "<rss><item><title><![CDATA[Tom & Jerry 'sign']]></title><description>A &amp; B</description><link>https://www.bbc.co.uk/sport/1?at_medium=RSS&amp;x=1</link><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item><item><title>Bad</title><link>javascript:alert(1)</link><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item></rss>";
+  const bbc = bbcNews(xml); assert.equal(bbc.length, 1); assert.deepEqual([bbc[0].title, bbc[0].text, bbc[0].url], ["Tom & Jerry 'sign'", 'A & B', 'https://www.bbc.co.uk/sport/1']);
+  const a = (headline, id) => ({ headline, published: '2026-12-22T10:00:00Z', links: { web: { href: `http://www.espn.com/${id}` } } });
+  const espn = espnNews({ articles: [a('Norwich sign striker', 1), a('Man City win', 2)] }); assert.equal(espn.length, 1); assert.ok(espn[0].url.startsWith('https:'));
+  assert.deepEqual(joinNews(bbc, espn, bbc).map(s => s.source), ['ESPN', 'BBC']);
+  const g = { time: Date.parse('2026-12-21T15:00:00Z') }; assert.deepEqual([mightSpoil(bbc[0], [g]), mightSpoil(espn[0], [g]), mightSpoil(espn[0], [])], [false, true, false]);
 });

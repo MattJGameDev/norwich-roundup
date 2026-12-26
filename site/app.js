@@ -1,7 +1,7 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, seasonYear, seasonLabel } from './logic.js';
+import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, espnNews, joinNews, mightSpoil, seasonYear, seasonLabel } from './logic.js';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
-const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['cups', 'Cups'], ['stats', 'Stats']];
+const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['stats', 'Stats'], ['news', 'News']];
 const WORDS = { W: 'Won', D: 'Drew', L: 'Lost' };
 const $ = id => document.getElementById(id);
 
@@ -65,21 +65,22 @@ const dots = (...a) => a.filter(Boolean).join('  ·  ');
 
 const watching = g => !state.hide || state.follow.includes(g.id);
 function card(g) {
-  if (inPlay(g)) return h('button', { className: 'card new', onclick: () => { location.hash = `match-${now}-${g.id}`; } },
+  const cup = g.cup ? ' cup' : '', name = h('span', { className: 'comp' }, dots(g.league, g.round)), line = (...a) => h('p', { className: 'dim' }, name, ...a.filter(Boolean).map(x => '  ·  ' + x));
+  if (inPlay(g)) return h('button', { className: 'card new' + cup, onclick: () => { location.hash = `match-${now}-${g.id}`; } },
     h('div', { className: 'row' }, h('span', { className: 'date' }, `Kick-off ${clock(g.time)}`), h('span', { className: 'pill L' }, g.time > Date.now() ? 'Starting soon' : 'Live')),
-    h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(g.league, g.round, 'Tap to follow live')));
+    h('h3', {}, title(g)), line('Tap to follow live'));
   const past = seasonYear(new Date(g.time)) !== now;
   if (g.done) {
     const hid = hidden(g);
-    return h('button', { className: 'card' + (hid ? ' new' : ''), onclick: () => { location.hash = `match-${year}-${g.id}`; } },
+    return h('button', { className: 'card' + (hid ? ' new' : '') + cup, onclick: () => { location.hash = `match-${year}-${g.id}`; } },
       h('div', { className: 'row' }, h('span', { className: 'date' }, full(g.time)), h('span', { className: 'pill ' + (hid ? 'NEW' : g.outcome) }, hid ? 'New' : WORDS[g.outcome])),
       h('h3', {}, hid ? title(g) : result(g)),
-      h('p', { className: 'dim' }, dots(g.league, g.round, !past && ago(g.time), hid ? 'Tap to see the result' : !past && state.viewed.has(g.id) && '✓ Viewed')));
+      line(!past && ago(g.time), hid ? 'Tap to see the result' : !past && state.viewed.has(g.id) && '✓ Viewed'));
   }
   const when = g.off ? 'Postponed' : g.time < Date.now() ? 'Waiting for the result' : g.timeKnown ? `${clock(g.time)} your time` : 'Time to be confirmed';
-  return h('div', { className: 'card' },
+  return h('div', { className: 'card' + cup },
     h('div', { className: 'row' }, h('span', { className: 'date' }, full(g.time)), h('span', { className: 'pill ' + (g.atHome ? 'Home' : '') }, g.atHome ? 'Home' : 'Away')),
-    h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(when, g.league, g.round, ago(g.time))));
+    h('h3', {}, title(g)), line(when, ago(g.time)));
 }
 function byMonth(list) {
   let m; return list.flatMap(g => { const x = month(g.time), head = x !== m; m = x; return head ? [h('h2', {}, x), card(g)] : [card(g)]; });
@@ -125,8 +126,11 @@ const VIEWS = {
       ...(list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No results yet this season.')])];
   },
   async fixtures() {
-    const list = (await games(now)).filter(g => !g.done && g.time > Date.now() - 4 * 36e5);
-    return list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No upcoming games listed.')];
+    const all = await games(now), list = all.filter(g => !g.done && g.time > Date.now() - 4 * 36e5), cups = all.filter(g => g.cup && g.done).reverse();
+    return [h('p', { className: 'key' }, h('span', {}, 'League'), h('span', { className: 'cup' }, 'Cup')),
+      ...(list.length ? byMonth(list) : [h('p', { className: 'dim' }, 'No upcoming games listed.')]),
+      list.length && !list.some(g => g.cup) && h('p', { className: 'dim' }, 'No cup games are scheduled at the moment. They will appear here in blue.'),
+      ...(cups.length ? [h('h2', { className: 'cup' }, 'Cup games played this season'), ...cups.map(card)] : [])];
   },
   async table() {
     const all = await games(year), hide = spoiler(all, 'table'); if (hide) return hide;
@@ -145,10 +149,18 @@ const VIEWS = {
         }))));
     });
   },
-  async cups() {
-    const by = new Map();
-    for (const g of (await games(year)).filter(g => g.cup).reverse()) by.set(g.league, [...(by.get(g.league) || []), g]);
-    return by.size ? [...by].flatMap(([name, list]) => [h('h2', {}, name), ...list.map(card)]) : [h('p', { className: 'dim' }, 'No cup games listed for this season.')];
+  async news() {
+    const all = await games(now), jobs = [get('news.json', 10 * MIN), direct(`${SOCCER}/news?team=381&limit=30`, 10 * MIN).then(espnNews)];
+    const got = await Promise.allSettled(jobs), stories = joinNews(...got.filter(r => r.status === 'fulfilled').map(r => r.value));
+    if (got.every(r => r.status === 'rejected')) throw got[0].reason;
+    const unseen = all.filter(g => hidden(g) || (inPlay(g) && !watching(g))), risky = newsPeek ? [] : stories.filter(s => mightSpoil(s, unseen)), list = stories.filter(s => !risky.includes(s)).slice(0, 40);
+    let day; const at = await get('checked.json', 10 * MIN).catch(() => null);
+    return [h('p', { className: 'dim' }, 'From BBC Sport and ESPN. Stories open on their websites.', at && ` BBC stories last collected ${ago(at).toLowerCase()} at ${clock(at)}.`),
+      risky.length && h('div', { className: 'card new' }, h('h3', {}, `${risky.length} newer ${risky.length > 1 ? 'stories' : 'story'} hidden`), h('p', { className: 'dim' }, "Headlines could give away a match you haven't opened yet."),
+        h('button', { className: 'btn', onclick: () => { newsPeek = true; render(); } }, 'Show them anyway')),
+      ...list.flatMap(s => { const d = full(s.time), head = d !== day; day = d; return [head && h('h2', {}, dots(d, ago(s.time))),
+        h('a', { className: 'card story', href: s.url, target: '_blank', rel: 'noopener' }, h('h3', {}, s.title), s.text && h('p', {}, s.text), h('p', { className: 'dim' }, dots(s.source, clock(s.time))))]; }),
+      !stories.length && h('p', { className: 'dim' }, 'No news to show right now.')];
   },
   async stats() {
     const all = await games(year), hide = spoiler(all, 'stats'); if (hide) return hide;
@@ -162,7 +174,7 @@ const VIEWS = {
   },
 };
 
-let peek = false, tick = null;
+let peek = false, newsPeek = false, tick = null;
 const ICONS = { goal: '⚽', red: '🟥', yellow: '🟨', sub: '🔁', var: '📺', penalty: '❗', break: '⏱' }, EVERY = 30;
 /** Home on the left, away on the right, with Norwich in yellow. */
 function statRows(rows, home) {
@@ -268,14 +280,14 @@ async function match(y, id) {
 let lastRender = 0;
 async function render() {
   lastRender = Date.now();
-  const mine = ++ticket, m = location.hash.match(/^#match-(\d{4})-(\d+)$/), hash = location.hash.slice(1);
+  const mine = ++ticket, m = location.hash.match(/^#match-(\d{4})-(\d+)$/), hash = location.hash.slice(1).replace(/^cups$/, 'fixtures'); // Cups used to have its own tab
   if (VIEWS[hash]) tab = hash;
   $('top').replaceChildren(m ? h('button', { className: 'link', onclick: () => { location.hash = tab; } }, '‹ Back') : h('h1', {}, 'Norwich City'));
   $('tabs').replaceChildren(...TABS.map(([id, name]) => h('button', { 'aria-current': !m && id === tab ? 'page' : null, onclick: () => { location.hash === '#' + id ? (scrollTo(0, 0), render()) : location.hash = id; } }, name)));
-  const fixed = m ? [] : [
+  const seasons = tab !== 'fixtures' && tab !== 'news', fixed = m ? [] : [
     state.tip && !navigator.standalone && /iPhone|iPad/.test(navigator.userAgent) && h('div', { className: 'tip' }, h('b', {}, 'Add this to your Home Screen'),
       h('p', {}, 'Tap the Share button in Safari, then "Add to Home Screen".'), h('button', { className: 'link', onclick: () => { state.tip = false; save(); render(); } }, 'Got it')),
-    tab !== 'fixtures' && picker(), tab !== 'fixtures' && year !== now && h('p', { className: 'date' }, "You're looking at a past season")].filter(Boolean);
+    seasons && picker(), seasons && year !== now && h('p', { className: 'date' }, "You're looking at a past season")].filter(Boolean);
   $('main').replaceChildren(...fixed, h('p', { className: 'dim' }, 'Loading…'));
   let body;
   try { body = await (m ? match(+m[1], m[2]) : VIEWS[tab]()); }

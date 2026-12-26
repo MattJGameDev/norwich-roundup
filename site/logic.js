@@ -28,6 +28,24 @@ export function schedule(json) {
 /** Joins lists, dropping repeats, oldest first. */
 export const merge = (...lists) => [...new Map(lists.flat().map(g => [g.id, g])).values()].sort((a, b) => a.time - b.time);
 
+const story = (source, title, text, url, time) => ({ source, title: title.trim(), text: text.trim(), url, time });
+const usable = s => s.title && Number.isFinite(s.time) && /^https:\/\/([\w-]+\.)*(bbc\.co\.uk|bbc\.com|espn\.com|espn\.co\.uk)\//.test(s.url);
+/** Stories from the BBC's Norwich feed. */
+export function bbcNews(xml) {
+  const plain = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, '').replace(/&(quot|lt|gt|amp|apos|#39);/g, (_, x) => ({ quot: '"', lt: '<', gt: '>', amp: '&', apos: "'", '#39': "'" })[x]);
+  const pick = (s, tag) => plain(s.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`))?.[1] ?? '');
+  return xml.split('<item>').slice(1).map(i => story('BBC', pick(i, 'title'), pick(i, 'description'), pick(i, 'link').split('?')[0], Date.parse(pick(i, 'pubDate')))).filter(usable);
+}
+/** ESPN's stories, keeping only those that mention Norwich. */
+export function espnNews(json) {
+  return (json.articles || []).map(a => story('ESPN', a.headline || '', a.description || '', (a.links?.web?.href || '').replace(/^http:/, 'https:'), Date.parse(a.published)))
+    .filter(s => usable(s) && /norwich|canaries/i.test(s.title + ' ' + s.text));
+}
+/** Joins lists of stories, dropping repeats, newest first. */
+export const joinNews = (...lists) => [...new Map(lists.flat().map(s => [s.url, s])).values()].sort((a, b) => b.time - a.time);
+/** Whether a story could give away one of these unopened matches: anything from kick-off until a week later. */
+export const mightSpoil = (s, unseen) => unseen.some(g => s.time >= g.time && s.time < g.time + 7 * 864e5);
+
 /** The division Norwich played in that season. */
 export function leagueSlug(games) {
   const n = {};
