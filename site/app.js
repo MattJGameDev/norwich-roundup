@@ -1,4 +1,4 @@
-import { schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, espnNews, joinNews, mightSpoil, seasonYear, seasonLabel } from './logic.js';
+import { TEAMS, team, chooseTeam, schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, espnNews, joinNews, mightSpoil, seasonYear, seasonLabel } from './logic.js?v=3';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['stats', 'Stats'], ['news', 'News']];
@@ -13,9 +13,12 @@ function h(tag, props = {}, ...kids) {
 }
 
 // Saved on this phone only.
-const saved = (() => { try { return JSON.parse(localStorage.getItem('norwich')) || {}; } catch { return {}; } })();
-const state = { hide: saved.hide ?? true, viewed: new Set(saved.viewed || []), started: !!saved.started, tip: saved.tip ?? true, follow: saved.follow || [], view: saved.view || 'key' };
-const save = () => { try { localStorage.setItem('norwich', JSON.stringify({ ...state, viewed: [...state.viewed] })); } catch { /* private browsing */ } };
+const read = key => { try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; } };
+chooseTeam(read('norwich-team').key);
+// Each club keeps its own list. A new club starts with the other's settings, and a match opened under one club counts as seen for both.
+const others = Object.keys(TEAMS).filter(k => k !== team.key).map(read), own = read(team.key), saved = { ...Object.fromEntries(['hide', 'tip', 'view'].map(k => [k, others.find(o => k in o)?.[k]])), ...own };
+const state = { hide: saved.hide ?? true, viewed: new Set([own, ...others].flatMap(o => o.viewed || [])), started: !!saved.started, tip: saved.tip ?? true, follow: saved.follow || [], view: saved.view || 'key' };
+const save = () => { try { localStorage.setItem(team.key, JSON.stringify({ ...state, viewed: [...state.viewed] })); } catch { /* private browsing */ } };
 
 let tab = 'results', year = seasonYear(), checked = null, ticket = 0;
 const now = seasonYear(), memory = new Map();
@@ -28,7 +31,7 @@ async function get(url, keepMs) {
 }
 const MIN = 6e4;
 /** The copy saved by the hourly job, for when ESPN won't answer directly. */
-const copy = () => get('data.json', 10 * MIN);
+const copy = () => get(team.dir + 'data.json', 10 * MIN);
 let live = true;
 async function direct(url, keepMs) {
   if (!live) throw new Error('using the saved copy');
@@ -36,13 +39,13 @@ async function direct(url, keepMs) {
 }
 async function games(y) {
   if (y !== now) { const past = (await copy().catch(() => null))?.games[y]; if (past) return past; }
-  const urls = y === now ? [`${SOCCER}/teams/381/schedule`, `${SOCCER}/teams/381/schedule?fixture=true`] : [`${SOCCER}/teams/381/schedule?season=${y}`];
+  const urls = y === now ? [`${SOCCER}/teams/${team.id}/schedule`, `${SOCCER}/teams/${team.id}/schedule?fixture=true`] : [`${SOCCER}/teams/${team.id}/schedule?season=${y}`];
   let all;
   const playing = async () => (await copy().catch(() => null))?.games[y]?.filter(g => inPlay(g)) || [];
   try { all = merge(await playing(), ...(await Promise.all(urls.map(u => direct(u, y === now ? 5 * MIN : 1e9)))).map(schedule)); checked = Date.now(); }
   catch (e) {
     all = (await copy()).games[y]; if (!all) throw e;
-    checked = await get('checked.json', 10 * MIN).catch(() => null);
+    checked = await get(team.dir + 'checked.json', 10 * MIN).catch(() => null);
   }
   if (y === now) {
     if (!state.started) { // First visit: only the newest result starts out as unseen.
@@ -51,7 +54,7 @@ async function games(y) {
   }
   return all;
 }
-const videos = () => get('videos.json', 10 * MIN).catch(() => []);
+const videos = () => get(team.dir + 'videos.json', 10 * MIN).catch(() => []);
 
 const fmt = o => t => new Intl.DateTimeFormat('en-GB', o).format(t);
 const full = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), month = fmt({ month: 'long', year: 'numeric' }), clock = fmt({ hour: '2-digit', minute: '2-digit' });
@@ -134,11 +137,12 @@ const VIEWS = {
   },
   async table() {
     const all = await games(year), hide = spoiler(all, 'table'); if (hide) return hide;
-    if (!peek && all.some(g => inPlay(g) && !watching(g))) return [h('div', { className: 'card' }, h('h3', {}, 'Norwich are playing now'),
+    if (!peek && all.some(g => inPlay(g) && !watching(g))) return [h('div', { className: 'card' }, h('h3', {}, `${team.short} are playing now`),
       h('p', { className: 'dim' }, 'The table may move during the match and give the score away.'), h('button', { className: 'btn', onclick: () => { peek = true; render(); } }, 'Show the table anyway'))];
     const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(`${API}/v2/sports/soccer/${leagueSlug(all)}/standings?season=${year}`, 5 * MIN));
     const t = year === now ? await fresh().catch(saved) : await saved().catch(() => null) || await fresh();
     if (!t) throw new Error('no table');
+    const league = all.find(g => g.slug === leagueSlug(all))?.league; if (league && t.length === 1) t[0] = { ...t[0], name: `${league} ${seasonLabel(year)}` };
     return t.map(({ name, rows }) => {
       let zone = '';
       return h('div', { className: 'card' }, h('h3', {}, name), h('table', {},
@@ -150,11 +154,11 @@ const VIEWS = {
     });
   },
   async news() {
-    const all = await games(now), jobs = [get('news.json', 10 * MIN), direct(`${SOCCER}/news?team=381&limit=30`, 10 * MIN).then(espnNews)];
+    const all = await games(now), jobs = [get(team.dir + 'news.json', 10 * MIN), direct(`${SOCCER}/news?team=${team.id}&limit=30`, 10 * MIN).then(espnNews)];
     const got = await Promise.allSettled(jobs), stories = joinNews(...got.filter(r => r.status === 'fulfilled').map(r => r.value));
     if (got.every(r => r.status === 'rejected')) throw got[0].reason;
     const unseen = all.filter(g => hidden(g) || (inPlay(g) && !watching(g))), risky = newsPeek ? [] : stories.filter(s => mightSpoil(s, unseen)), list = stories.filter(s => !risky.includes(s)).slice(0, 40);
-    let day; const at = await get('checked.json', 10 * MIN).catch(() => null);
+    let day; const at = await get(team.dir + 'checked.json', 10 * MIN).catch(() => null);
     return [h('p', { className: 'dim' }, 'From BBC Sport and ESPN. Stories open on their websites.', at && ` BBC stories last collected ${ago(at).toLowerCase()} at ${clock(at)}.`),
       risky.length && h('div', { className: 'card new' }, h('h3', {}, `${risky.length} newer ${risky.length > 1 ? 'stories' : 'story'} hidden`), h('p', { className: 'dim' }, "Headlines could give away a match you haven't opened yet."),
         h('button', { className: 'btn', onclick: () => { newsPeek = true; render(); } }, 'Show them anyway')),
@@ -164,21 +168,21 @@ const VIEWS = {
   },
   async stats() {
     const all = await games(year), hide = spoiler(all, 'stats'); if (hide) return hide;
-    const t = teamRecord(all), s = await stats(all);
+    const t = teamRecord(all), s = await stats(all), thin = /^eng\.[45]$/.test(leagueSlug(all)); // ESPN only has goals and appearances that far down
     const fact = (n, label) => h('div', {}, h('b', {}, String(n)), h('span', { className: 'dim' }, label));
-    return [h('p', { className: 'dim' }, 'Norwich City only, league and cups'),
+    return [h('p', { className: 'dim' }, `${team.title} only, league and cups`),
       h('div', { className: 'card facts' }, fact(t.played, 'Played'), fact(t.W, 'Won'), fact(t.D, 'Drawn'), fact(t.L, 'Lost'), fact(t.scored, 'Scored'), fact(t.conceded, 'Conceded'), fact(t.clean, 'Clean sheets')),
-      ...(s?.players.length ? BOARDS.map(b => board(b, s.players)) : [h('p', { className: 'dim' }, 'No player stats for this season yet.')]),
-      year !== now && h('p', { className: 'dim' }, 'A few older cup matches have no assist or shot numbers.'),
+      ...(s?.players.length ? BOARDS.filter(b => !thin || b[0] === 'Goals' || b[0] === 'Appearances').map(b => board(b, s.players)) : [h('p', { className: 'dim' }, 'No player stats for this season yet.')]),
+      year !== now && h('p', { className: 'dim' }, thin ? `Only goals and appearances were recorded for most of this ${all.find(g => g.slug === leagueSlug(all)).league} season.` : 'A few older cup matches have no assist or shot numbers.'),
       s && s.matches < t.played && h('p', { className: 'dim' }, `Player stats cover ${s.matches} of ${t.played} matches so far. The rest should follow soon.`)];
   },
 };
 
 let peek = false, newsPeek = false, tick = null;
 const ICONS = { goal: '⚽', red: '🟥', yellow: '🟨', sub: '🔁', var: '📺', penalty: '❗', break: '⏱' }, EVERY = 30;
-/** Home on the left, away on the right, with Norwich in yellow. */
+/** Home on the left, away on the right, with the chosen club highlighted. */
 function statRows(rows, home) {
-  const ours = home === 'Norwich City';
+  const ours = home === team.name;
   return h('div', { className: 'card' }, rows.map(r => {
     const sum = r.home + r.away, left = sum ? r.home / sum * 100 : 50, v = n => n + r.unit;
     return h('div', { className: 'versus' }, h('div', { className: 'row' }, h('b', { className: ours ? 'us' : '' }, v(r.home)), h('span', {}, r.label), h('b', { className: ours ? '' : 'us' }, v(r.away))),
@@ -277,12 +281,29 @@ async function match(y, id) {
   return [h('p', { className: 'date' }, full(g.time)), h('h3', {}, title(g)), h('p', { className: 'dim' }, dots(`${clock(g.time)} your time`, g.league, g.round, seasonLabel(y))), box, score];
 }
 
+/** The club's name, which opens a menu of the others. Changing club reloads the page, so nothing from the last one can linger. */
+function teamMenu() {
+  const menu = h('div', { className: 'menu', id: 'menu', hidden: true }, Object.values(TEAMS).map(t => h('button', { 'aria-current': t === team ? 'true' : null, 'data-team': t.key, onclick: () => {
+    if (t === team) return show(false);
+    try { localStorage.setItem('norwich-team', JSON.stringify({ key: t.key })); } catch { /* private browsing */ }
+    scrollTo(0, 0); location.reload();
+  } }, h('i', { 'aria-hidden': 'true' }), h('span', {}, t.title), t === team && h('b', { 'aria-hidden': 'true' }, '✓'))));
+  const button = h('button', { className: 'team', 'aria-expanded': 'false', 'aria-controls': 'menu', 'aria-label': `${team.title}, change team`, onclick: () => show(menu.hidden) }, team.title, h('span', { 'aria-hidden': 'true' }, 'Change ▾'));
+  const show = open => { menu.hidden = !open; button.setAttribute('aria-expanded', String(open)); };
+  closeMenu = () => show(false);
+  return [h('h1', {}, button), menu];
+}
+let closeMenu = () => {};
+addEventListener('click', e => { if (!$('top').contains(e.target)) closeMenu(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+document.documentElement.dataset.team = team.key; document.title = `${team.short} Round-Up`; document.querySelector('meta[name=theme-color]').content = team.band;
+
 let lastRender = 0;
 async function render() {
   lastRender = Date.now();
   const mine = ++ticket, m = location.hash.match(/^#match-(\d{4})-(\d+)$/), hash = location.hash.slice(1).replace(/^cups$/, 'fixtures'); // Cups used to have its own tab
   if (VIEWS[hash]) tab = hash;
-  $('top').replaceChildren(m ? h('button', { className: 'link', onclick: () => { location.hash = tab; } }, '‹ Back') : h('h1', {}, 'Norwich City'));
+  $('top').replaceChildren(...(m ? [h('button', { className: 'link', onclick: () => { location.hash = tab; } }, '‹ Back')] : teamMenu()));
   $('tabs').replaceChildren(...TABS.map(([id, name]) => h('button', { 'aria-current': !m && id === tab ? 'page' : null, onclick: () => { location.hash === '#' + id ? (scrollTo(0, 0), render()) : location.hash = id; } }, name)));
   const seasons = tab !== 'fixtures' && tab !== 'news', fixed = m ? [] : [
     state.tip && !navigator.standalone && /iPhone|iPad/.test(navigator.userAgent) && h('div', { className: 'tip' }, h('b', {}, 'Add this to your Home Screen'),

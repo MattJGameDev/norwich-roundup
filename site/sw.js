@@ -1,5 +1,5 @@
 // Always tries the network first; the saved copy is only for when there's no signal.
-const CACHE = 'norwich-2', SHELL = ['./', 'app.js', 'logic.js', 'style.css', 'icon-180.png', 'manifest.webmanifest'];
+const CACHE = 'norwich-3', SHELL = ['./', 'app.js?v=3', 'logic.js?v=3', 'style.css?v=3', 'icon-180.png', 'manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('norwich-') && x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

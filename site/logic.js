@@ -1,6 +1,15 @@
 // Reads ESPN's unofficial feeds. No page code here, so it can be tested on its own.
-export const TEAM = '381';
-export const CHANNEL = 'https://www.youtube.com/@CanariesTV';
+const BBC = 'https://feeds.bbci.co.uk/sport/football/';
+/** The clubs in the menu. `name` is ESPN's spelling, `dir` is where the hourly job saves the club's files, and `wider` feeds are filtered by `words`. */
+export const TEAMS = {
+  norwich: { key: 'norwich', id: '381', name: 'Norwich City', title: 'Norwich City', short: 'Norwich', dir: '', band: '#00753a', words: /norwich|canaries/i,
+    channel: 'https://www.youtube.com/@CanariesTV', uploads: 'UULFzdkZv6--BWsUQ9rKUtQ1TQ', feeds: [BBC + 'teams/norwich-city/rss.xml'], wider: [] },
+  wrexham: { key: 'wrexham', id: '352', name: 'Wrexham', title: 'Wrexham AFC', short: 'Wrexham', dir: 'wrexham/', band: '#b3141f', words: /wrexham/i,
+    channel: 'https://www.youtube.com/@WxmAFCofficial', uploads: 'UULFS7BAYpqOSaYy-pZp6oO4PA', feeds: [BBC + 'teams/wrexham/rss.xml'], wider: [BBC + 'welsh/rss.xml'] },
+};
+/** The club everything below is about. */
+export let team = TEAMS.norwich;
+export const chooseTeam = key => (team = Object.hasOwn(TEAMS, key) ? TEAMS[key] : TEAMS.norwich);
 const DAY = 864e5;
 
 /** Seasons turn over in August. */
@@ -11,7 +20,7 @@ export function schedule(json) {
   return (json.events || []).flatMap(e => {
     const c = e.competitions?.[0], home = c?.competitors?.find(x => x.homeAway === 'home'), away = c?.competitors?.find(x => x.homeAway === 'away');
     if (!home || !away) return [];
-    const atHome = home.team?.id === TEAM, us = atHome ? home : away, them = atHome ? away : home;
+    const atHome = home.team?.id === team.id, us = atHome ? home : away, them = atHome ? away : home;
     const type = c.status?.type || {}, cup = !!e.league?.isTournament, score = x => String(x.score?.displayValue ?? (typeof x.score === 'object' ? '' : x.score ?? ''));
     const off = /POSTPONED|CANCEL/.test(type.name || ''), hs = score(home), as = score(away);
     return [{
@@ -30,23 +39,29 @@ export const merge = (...lists) => [...new Map(lists.flat().map(g => [g.id, g]))
 
 const story = (source, title, text, url, time) => ({ source, title: title.trim(), text: text.trim(), url, time });
 const usable = s => s.title && Number.isFinite(s.time) && /^https:\/\/([\w-]+\.)*(bbc\.co\.uk|bbc\.com|espn\.com|espn\.co\.uk)\//.test(s.url);
-/** Stories from the BBC's Norwich feed. */
+/** Stories from a BBC feed. Audio clips are titled with just the club's name, so those use their description instead. */
 export function bbcNews(xml) {
   const plain = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, '').replace(/&(quot|lt|gt|amp|apos|#39);/g, (_, x) => ({ quot: '"', lt: '<', gt: '>', amp: '&', apos: "'", '#39': "'" })[x]);
   const pick = (s, tag) => plain(s.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`))?.[1] ?? '');
-  return xml.split('<item>').slice(1).map(i => story('BBC', pick(i, 'title'), pick(i, 'description'), pick(i, 'link').split('?')[0], Date.parse(pick(i, 'pubDate')))).filter(usable);
+  return xml.split('<item>').slice(1).map(i => {
+    const name = pick(i, 'title').trim(), text = pick(i, 'description').replace(/\s+/g, ' '), clip = name === team.title && text;
+    return story('BBC', clip ? `🎧 ${text}` : name, clip ? '' : text, pick(i, 'link').split('?')[0], Date.parse(pick(i, 'pubDate')));
+  }).filter(usable);
 }
-/** ESPN's stories, keeping only those that mention Norwich. */
+const about = s => team.words.test(s.title + ' ' + s.text);
+/** The club's stories from a feed that covers others too. */
+export const onlyOurs = list => list.filter(s => about(s) && !/\bwomen|adran/i.test(s.title + ' ' + s.text));
+/** ESPN's stories, keeping only those that mention the club. */
 export function espnNews(json) {
   return (json.articles || []).map(a => story('ESPN', a.headline || '', a.description || '', (a.links?.web?.href || '').replace(/^http:/, 'https:'), Date.parse(a.published)))
-    .filter(s => usable(s) && /norwich|canaries/i.test(s.title + ' ' + s.text));
+    .filter(s => usable(s) && about(s));
 }
 /** Joins lists of stories, dropping repeats, newest first. */
 export const joinNews = (...lists) => [...new Map(lists.flat().map(s => [s.url, s])).values()].sort((a, b) => b.time - a.time);
 /** Whether a story could give away one of these unopened matches: anything from kick-off until a week later. */
 export const mightSpoil = (s, unseen) => unseen.some(g => s.time >= g.time && s.time < g.time + 7 * 864e5);
 
-/** The division Norwich played in that season. */
+/** The division the club played in that season. */
 export function leagueSlug(games) {
   const n = {};
   for (const g of games) if (!g.cup && g.slug) n[g.slug] = (n[g.slug] || 0) + 1;
@@ -58,7 +73,7 @@ export function table(json) {
   return walk(json).map(({ name, entries }) => ({
     name, rows: entries.map(e => {
       const s = Object.fromEntries((e.stats || []).map(x => [x.name, x.displayValue]));
-      return { rank: +s.rank || 99, team: e.team?.displayName || '', us: e.team?.id === TEAM, zone: e.note?.description || '', cols: [s.gamesPlayed, s.wins, s.ties, s.losses, s.pointDifferential, s.points] };
+      return { rank: +s.rank || 99, team: e.team?.displayName || '', us: e.team?.id === team.id, zone: e.note?.description || '', cols: [s.gamesPlayed, s.wins, s.ties, s.losses, s.pointDifferential, s.points] };
     }).sort((a, b) => a.rank - b.rank),
   }));
 }
@@ -117,7 +132,7 @@ export function onPitch(formation, starters) {
   }));
   return spots.every(s => s.player) ? spots : null;
 }
-/** Both teams' line-ups, Norwich first: [{ team, formation, pitch, lines: [{ name, players }], used, unused }]. */
+/** Both teams' line-ups, the club's own first: [{ team, formation, pitch, lines: [{ name, players }], used, unused }]. */
 export function lineups(json) {
   const events = json.keyEvents || [], id = a => a?.id ?? a?.displayName, at = e => e.clock?.displayValue || '';
   const subs = events.filter(e => e.type?.type === 'substitution' && e.participants?.length >= 2).map(e => ({ on: e.participants[0].athlete, off: e.participants[1].athlete, time: at(e) }));
@@ -135,7 +150,7 @@ export function lineups(json) {
     const first = all.filter(p => p.starter), minute = p => { const [a, b] = p.on.time.split('+').map(x => parseInt(x)); return (a || 999) + (b || 0) / 100; };
     for (const p of first) if (first.some(q => q !== p && q.short === p.short) && p.short !== p.name) p.label = `${p.name[0]}. ${p.short}`;
     return {
-      pitch: onPitch(r.formation, first), team: r.team?.displayName || '', us: r.team?.id === TEAM, formation: r.formation || '',
+      pitch: onPitch(r.formation, first), team: r.team?.displayName || '', us: r.team?.id === team.id, formation: r.formation || '',
       lines: LINES.map(([name], i) => ({ name, players: first.filter(p => LINES.findIndex(l => l[1].test(p.pos || '?')) === i) })).filter(l => l.players.length),
       used: all.filter(p => !p.starter && p.on).sort((a, b) => minute(a) - minute(b)), unused: all.filter(p => !p.starter && !p.on),
     };
@@ -157,23 +172,23 @@ export function liveFeed(json) {
     pens: ph != null && pa != null ? `${ph}–${pa} on penalties` : '',
     lines: (json.commentary || []).map((x, i) => {
       const t = x.play?.type?.type || '';
-      return { order: x.sequence ?? i, time: x.time?.displayValue || '', text: x.text || '', kind: KINDS.find(k => k[1].test(t))?.[0] || (/^(first|second) half begins|^match ends/i.test(x.text || '') ? 'break' : ''), us: x.play?.team?.displayName === 'Norwich City' };
+      return { order: x.sequence ?? i, time: x.time?.displayValue || '', text: x.text || '', kind: KINDS.find(k => k[1].test(t))?.[0] || (/^(first|second) half begins|^match ends/i.test(x.text || '') ? 'break' : ''), us: x.play?.team?.displayName === team.name };
     }).filter(x => x.text).sort((a, b) => b.order - a.order),
   };
 }
 
 /** What each saved player number means, in order. */
 export const FIELDS = ['appearances', 'totalGoals', 'goalAssists', 'shotsOnTarget', 'yellowCards', 'redCards', 'saves'];
-/** Norwich players who took part in one match: { name: [numbers in FIELDS order] }. Null if there's no team sheet. */
+/** The club's players who took part in one match: { name: [numbers in FIELDS order] }. Null if there's no team sheet. */
 export function players(json) {
-  const squad = json.rosters?.find(r => r.team?.id === TEAM)?.roster; if (!squad?.length) return null;
+  const squad = json.rosters?.find(r => r.team?.id === team.id)?.roster; if (!squad?.length) return null;
   const sheet = Object.fromEntries(squad.map(p => {
     const s = Object.fromEntries((p.stats || []).map(x => [x.name, x.value || 0]));
     return [p.athlete?.displayName, FIELDS.map(f => s[f] || 0)];
   }).filter(([name, n]) => name && n.some(Boolean)));
   // Some team sheets leave goals out. Trust the scorer list instead whenever it adds up to the final score.
-  const c = json.header?.competitions?.[0], total = +c?.competitors?.find(x => x.team?.id === TEAM)?.score;
-  const goals = (c?.details || []).filter(e => e.scoringPlay && !e.shootout && e.team?.id === TEAM);
+  const c = json.header?.competitions?.[0], total = +c?.competitors?.find(x => x.team?.id === team.id)?.score;
+  const goals = (c?.details || []).filter(e => e.scoringPlay && !e.shootout && e.team?.id === team.id);
   if (goals.length && goals.length === total) {
     for (const n of Object.values(sheet)) n[1] = 0;
     for (const e of goals) { const name = e.participants?.[0]?.athlete?.displayName; if (name && !e.ownGoal) (sheet[name] ||= [1, 0, 0, 0, 0, 0, 0])[1]++; }
@@ -212,4 +227,4 @@ export function findVideo(game, videos) {
   });
   return hits.find(v => /extended/i.test(v.title)) || hits[0] || null;
 }
-export const searchUrl = g => `${CHANNEL}/search?query=${encodeURIComponent(`${g.opponent} highlights ${seasonLabel(seasonYear(new Date(g.time)))}`)}`;
+export const searchUrl = g => `${team.channel}/search?query=${encodeURIComponent(`${g.opponent} highlights ${seasonLabel(seasonYear(new Date(g.time)))}`)}`;

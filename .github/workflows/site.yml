@@ -17,7 +17,7 @@ jobs:
         continue-on-error: true
       - name: Save them
         run: |
-          git add site/videos.json site/news.json site/data.json data/players.json
+          git add site data
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

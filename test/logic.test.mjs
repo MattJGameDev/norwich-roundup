@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES, bbcNews, espnNews, joinNews, mightSpoil } from '../site/logic.js';
+import { schedule, chooseTeam, onlyOurs, searchUrl, findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES, bbcNews, espnNews, joinNews, mightSpoil } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -68,4 +68,19 @@ test('news: reads both sources, keeps Norwich stories and spots possible spoiler
   const espn = espnNews({ articles: [a('Norwich sign striker', 1), a('Man City win', 2)] }); assert.equal(espn.length, 1); assert.ok(espn[0].url.startsWith('https:'));
   assert.deepEqual(joinNews(bbc, espn, bbc).map(s => s.source), ['ESPN', 'BBC']);
   const g = { time: Date.parse('2026-12-21T15:00:00Z') }; assert.deepEqual([mightSpoil(bbc[0], [g]), mightSpoil(espn[0], [g]), mightSpoil(espn[0], [])], [false, true, false]);
+});
+test('switches club: whose result, whose news, and unknown clubs fall back to Norwich', () => {
+  const side = (homeAway, id, displayName, winner) => ({ homeAway, winner, score: winner ? '2' : '1', team: { id, displayName } });
+  const j = { events: [{ id: 1, date: '2026-12-26T15:00Z', competitions: [{ status: { type: { completed: true } }, competitors: [side('home', '381', 'Norwich City', false), side('away', '352', 'Wrexham', true)] }] }] };
+  const item = (title, text, n) => `<item><title>${title}</title><description>${text}</description><link>https://www.bbc.co.uk/${n}</link><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item>`;
+  try {
+    assert.deepEqual([schedule(j)[0].outcome, schedule(j)[0].opponent], ['L', 'Wrexham']);
+    chooseTeam('wrexham'); assert.deepEqual([schedule(j)[0].outcome, schedule(j)[0].opponent], ['W', 'Norwich City']);
+    assert.match(searchUrl(schedule(j)[0]), /WxmAFCofficial/);
+    const news = onlyOurs(bbcNews(item('Cardiff win', 'x', 2) + item('Wrexham Women win', 'x', 3) + item('Wrexham sign striker', 'x', 4)));
+    assert.deepEqual(news.map(s => s.title), ['Wrexham sign striker']);
+    assert.equal(bbcNews(item('Wrexham AFC', 'Parkinson\n on  the win', 1))[0].title, '🎧 Parkinson on the win');
+    assert.ok(findVideo(schedule(j)[0], [v('HIGHLIGHTS | Norwich City vs Wrexham AFC', '2026-12-27T00:00:00+00:00')]));
+    assert.equal(findVideo(schedule(j)[0], [v('HIGHLIGHTS | Norwich City vs Wrexham AFC Women', '2026-12-27T00:00:00+00:00')]), null);
+  } finally { assert.equal(chooseTeam('constructor').key, 'norwich'); }
 });
