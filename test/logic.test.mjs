@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { schedule, chooseTeam, onlyOurs, searchUrl, findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES, bbcNews, espnNews, joinNews, mightSpoil } from '../site/logic.js';
+import { table, scoreboard, countPlayed, asItStands, schedule, chooseTeam, onlyOurs, searchUrl, findVideo, seasonLabel, seasonYear, leagueSlug, merge, seasonStats, leaders, teamRecord, inPlay, liveFeed, matchStats, lineups, onPitch, SHAPES, bbcNews, espnNews, joinNews, mightSpoil } from '../site/logic.js';
 const g = (opponent, nick) => ({ time: Date.parse('2026-12-19T15:00Z'), opponent, nick });
 const v = (title, published = '2026-12-19T18:32:37+00:00') => ({ id: 'x', title, published });
 test('matches the right highlights', () => {
@@ -83,4 +83,21 @@ test('switches club: whose result, whose news, and unknown clubs fall back to No
     assert.ok(findVideo(schedule(j)[0], [v('HIGHLIGHTS | Norwich City vs Wrexham AFC', '2026-12-27T00:00:00+00:00')]));
     assert.equal(findVideo(schedule(j)[0], [v('HIGHLIGHTS | Norwich City vs Wrexham AFC Women', '2026-12-27T00:00:00+00:00')]), null);
   } finally { assert.equal(chooseTeam('constructor').key, 'norwich'); }
+});
+test('live table: adds running scores, never counts a result twice, and re-ranks', () => {
+  const row = (id, rank, p, w, d, l, gd, pts, zone = '') => ({ id, rank, team: id, gf: 10, zone, cols: [p, w, d, l, gd, pts].map(String) });
+  const rows = [row('A', 1, 10, 6, 2, 2, '+5', 20, 'Promotion'), row('B', 2, 10, 6, 1, 3, '+4', 19), row('C', 3, 10, 2, 2, 6, '-3', 8)], team = (id, score) => ({ id, name: id, score });
+  const game = (on, done) => ({ id: '1', on, done, clock: "62'", home: team('B', 3), away: team('C', 0) }), counts = { played: { A: 10, B: 10, C: 10 }, ids: [] };
+  const live = asItStands(rows, [game(true, false)], counts), B = live[0];
+  assert.deepEqual(live.map(r => [r.id, r.rank, r.was, r.zone]), [['B', 1, 2, 'Promotion'], ['A', 2, 1, ''], ['C', 3, 3, '']]); assert.deepEqual(B.cols, ['11', '7', '1', '3', '+7', '22']); assert.equal(B.game.text, '3–0 v C');
+  assert.deepEqual(live[2].cols, ['11', '2', '2', '7', '-6', '8']); assert.equal(rows[1].cols[5], '19');
+  assert.equal(asItStands(rows, [game(false, true)], counts)[0].id, 'B'); // finished, not in ESPN's table yet
+  const after = rows.map(r => r.id === 'A' ? r : { ...r, cols: ['11', ...r.cols.slice(1)] });
+  for (const g of [game(false, true), game(true, false)]) assert.equal(asItStands(after, [g], counts), after); // already in ESPN's table
+  assert.equal(asItStands(rows, [game(false, true)], { ...counts, ids: ['1'] }), rows); assert.equal(asItStands(rows, [game(false, true)], null), rows); assert.equal(asItStands(rows, [], counts), rows);
+});
+test('live table: play-offs and unplayed matches are left out', () => {
+  const e = (slug, type) => ({ id: 1, date: '2026-12-31T15:00Z', season: { slug, year: 2026 }, status: { type }, competitions: [{ competitors: [{ homeAway: 'home', score: '1', team: { id: 'A' } }, { homeAway: 'away', score: '0', team: { id: 'B' } }] }] });
+  const games = scoreboard({ events: [e('regular-season', { state: 'post', completed: true }), e('promotion-playoffs', { state: 'post', completed: true }), e('regular-season', { state: 'post', completed: false })] });
+  assert.equal(games.length, 2); assert.deepEqual(countPlayed(games, Date.parse('2027-01-01T00:00Z')), { played: { A: 1, B: 1 }, ids: ['1'] });
 });

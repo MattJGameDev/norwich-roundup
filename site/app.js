@@ -1,4 +1,4 @@
-import { TEAMS, team, chooseTeam, schedule, merge, leagueSlug, table, details, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, espnNews, joinNews, mightSpoil, seasonYear, seasonLabel } from './logic.js?v=3';
+import { TEAMS, team, chooseTeam, schedule, merge, leagueSlug, table, details, scoreboard, asItStands, findVideo, searchUrl, leaders, teamRecord, players, seasonStats, competitive, inPlay, liveFeed, matchStats, lineups, venue, espnNews, joinNews, mightSpoil, seasonYear, seasonLabel } from './logic.js?v=4';
 
 const API = 'https://site.api.espn.com/apis', SOCCER = API + '/site/v2/sports/soccer/all';
 const TABS = [['results', 'Results'], ['fixtures', 'Fixtures'], ['table', 'Table'], ['stats', 'Stats'], ['news', 'News']];
@@ -66,7 +66,7 @@ const hidden = g => state.hide && g.done && seasonYear(new Date(g.time)) === now
 const title = g => `${g.home} v ${g.away}`, result = g => `${g.home} ${g.hs}–${g.as} ${g.away}`;
 const dots = (...a) => a.filter(Boolean).join('  ·  ');
 
-const watching = g => !state.hide || state.follow.includes(g.id);
+const watching = g => !state.hide || state.follow.includes(g.id) || state.viewed.has(g.id);
 function card(g) {
   const cup = g.cup ? ' cup' : '', name = h('span', { className: 'comp' }, dots(g.league, g.round)), line = (...a) => h('p', { className: 'dim' }, name, ...a.filter(Boolean).map(x => '  ·  ' + x));
   if (inPlay(g)) return h('button', { className: 'card new' + cup, onclick: () => { location.hash = `match-${now}-${g.id}`; } },
@@ -139,19 +139,12 @@ const VIEWS = {
     const all = await games(year), hide = spoiler(all, 'table'); if (hide) return hide;
     if (!peek && all.some(g => inPlay(g) && !watching(g))) return [h('div', { className: 'card' }, h('h3', {}, `${team.short} are playing now`),
       h('p', { className: 'dim' }, 'The table may move during the match and give the score away.'), h('button', { className: 'btn', onclick: () => { peek = true; render(); } }, 'Show the table anyway'))];
-    const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(`${API}/v2/sports/soccer/${leagueSlug(all)}/standings?season=${year}`, 5 * MIN));
-    const t = year === now ? await fresh().catch(saved) : await saved().catch(() => null) || await fresh();
-    if (!t) throw new Error('no table');
-    const league = all.find(g => g.slug === leagueSlug(all))?.league; if (league && t.length === 1) t[0] = { ...t[0], name: `${league} ${seasonLabel(year)}` };
-    return t.map(({ name, rows }) => {
-      let zone = '';
-      return h('div', { className: 'card' }, h('h3', {}, name), h('table', {},
-        h('thead', {}, h('tr', {}, ['', 'Team', 'P', 'W', 'D', 'L', 'GD', 'Pts'].map(x => h('th', { scope: 'col' }, x)))),
-        h('tbody', {}, rows.flatMap(r => {
-          const line = r.zone.toLowerCase() !== zone && h('tr', { className: 'zone' }, h('td', { colSpan: 8 }, r.zone || 'Rest of the table')); zone = r.zone.toLowerCase();
-          return [line, h('tr', { className: r.us ? 'us' : '' }, h('td', {}, String(r.rank)), h('td', {}, r.team), r.cols.map(c => h('td', {}, c ?? '')))];
-        }))));
-    });
+    const slug = leagueSlug(all), url = `${API}/v2/sports/soccer/${slug}/standings?season=${year}`, league = all.find(g => g.slug === slug)?.league;
+    const named = t => t.length === 1 && league ? [{ ...t[0], name: `${league} ${seasonLabel(year)}` }] : t;
+    const saved = async () => (await copy()).tables[year], fresh = async () => table(await direct(url, 5 * MIN));
+    if (year === now) return liveTable(all, slug, named, await fresh().catch(saved));
+    const t = await saved().catch(() => null) || await fresh(); if (!t) throw new Error('no table');
+    return named(t).map(tableCard);
   },
   async news() {
     const all = await games(now), jobs = [get(team.dir + 'news.json', 10 * MIN), direct(`${SOCCER}/news?team=${team.id}&limit=30`, 10 * MIN).then(espnNews)];
@@ -215,6 +208,41 @@ function matchViews(json, feed, view, choose) {
   const lines = feed.lines.filter(l => view === 'all' || l.kind); if (feed.finished) lines.reverse();
   return [chips, ...(lines.length ? lines.map(l => h('div', { className: 'line ' + l.kind + (l.us ? ' ours' : '') }, h('b', {}, l.time), h('span', {}, (ICONS[l.kind] ? ICONS[l.kind] + ' ' : '') + l.text)))
     : [h('p', { className: 'dim' }, feed.state === 'pre' ? 'Updates will appear here from kick-off.' : feed.finished ? 'No written updates for this match.' : 'No key moments yet.')])];
+}
+function tableCard({ name, rows }) {
+  let zone = ''; const live = rows.some(r => r.game);
+  return h('div', { className: 'card' }, h('div', { className: 'row' }, h('h3', {}, name), live && h('span', { className: 'pill L' }, 'As it stands')), h('table', {},
+    h('thead', {}, h('tr', {}, ['', 'Team', 'P', 'W', 'D', 'L', 'GD', 'Pts'].map(x => h('th', { scope: 'col' }, x)))),
+    h('tbody', {}, rows.flatMap(r => {
+      const line = r.zone.toLowerCase() !== zone && h('tr', { className: 'zone' }, h('td', { colSpan: 8 }, r.zone || 'Rest of the table')); zone = r.zone.toLowerCase();
+      const up = live ? r.was - r.rank : 0, n = Math.abs(up), move = up !== 0 && h('small', { className: up > 0 ? 'up' : 'down', role: 'img', 'aria-label': `${up > 0 ? 'up' : 'down'} ${n} place${n > 1 ? 's' : ''}` }, `${up > 0 ? '▲' : '▼'}${n}`);
+      return [line, h('tr', { className: r.us ? 'us' : '' }, h('td', {}, String(r.rank)), h('td', {}, r.team, move && ' ', move, r.game && h('small', { className: 'playing' + (r.game.on ? ' on' : '') }, `${r.game.text}  ·  ${r.game.clock}`)), r.cols.map(c => h('td', {}, c ?? '')))];
+    }))));
+}
+/** This season's table, moving with the scores while matches are played. */
+function liveTable(all, slug, named, tables) {
+  const mine = ticket, box = h('div'), status = h('p', { className: 'dim' }), secs = fmt({ hour: '2-digit', minute: '2-digit', second: '2-digit' }); let timer, was = false, counts = null;
+  if (!tables) throw new Error('no table');
+  const draw = (games = []) => { const t = named(tables).map(x => ({ ...x, rows: asItStands(x.rows, games, counts) })); box.replaceChildren(...t.map(tableCard)); return t.some(x => x.rows.some(r => r.game)); };
+  const ask = async u => { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); };
+  const load = async () => {
+    clearTimeout(timer); if (mine !== ticket) { if (tick === load) tick = null; return; }
+    if (document.hidden) return; // picks up again when the app is reopened
+    if (!peek && all.some(g => inPlay(g) && !watching(g))) return render(); // our match has started and isn't being followed
+    try {
+      counts ??= (await copy().catch(() => null))?.counts || null;
+      const [s, t] = await Promise.all([ask(`${API}/site/v2/sports/soccer/${slug}/scoreboard`), ask(`${API}/v2/sports/soccer/${slug}/standings?season=${now}`)]); if (mine !== ticket) return;
+      const games = scoreboard(s), fresh = table(t); if (fresh.length) tables = fresh;
+      // The score of a finished match has been on show here, so it's no longer a surprise.
+      for (const g of games) if (g.done && all.some(x => x.id === g.id && !x.done) && !state.viewed.has(g.id)) { state.viewed.add(g.id); state.follow = state.follow.filter(x => x !== g.id); save(); memory.clear(); }
+      const moved = draw(games), on = games.some(g => g.on); was = on || games.some(g => !g.done && Math.abs(g.time - Date.now()) < 10 * MIN);
+      status.textContent = on ? `Live: moves with every score in the division. Updated at ${secs(Date.now())}, checks every ${EVERY} seconds.` : moved ? `Includes results that ESPN's table hasn't counted yet. Updated at ${secs(Date.now())}.` : `Updated at ${clock(Date.now())}. Moves live while matches are being played.`;
+      if (moved && !on) was = true;
+    } catch (e) { console.warn(e); if (mine !== ticket) return; status.textContent = was ? "Can't get updates right now, so this may be out of date. Still trying." : "Live scores aren't available right now, so this is the last table we have."; }
+    clearTimeout(timer); timer = setTimeout(load, was ? EVERY * 1000 : 5 * MIN);
+  };
+  draw(); status.textContent = 'Checking for live scores…'; tick = load; load();
+  return [status, box];
 }
 /** Score and written commentary, refreshed while the page is open. */
 function liveView(g, mine) {

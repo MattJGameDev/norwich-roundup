@@ -73,9 +73,37 @@ export function table(json) {
   return walk(json).map(({ name, entries }) => ({
     name, rows: entries.map(e => {
       const s = Object.fromEntries((e.stats || []).map(x => [x.name, x.displayValue]));
-      return { rank: +s.rank || 99, team: e.team?.displayName || '', us: e.team?.id === team.id, zone: e.note?.description || '', cols: [s.gamesPlayed, s.wins, s.ties, s.losses, s.pointDifferential, s.points] };
+      return { id: e.team?.id || '', gf: +s.pointsFor || 0, rank: +s.rank || 99, team: e.team?.displayName || '', us: e.team?.id === team.id, zone: e.note?.description || '', cols: [s.gamesPlayed, s.wins, s.ties, s.losses, s.pointDifferential, s.points] };
     }).sort((a, b) => a.rank - b.rank),
   }));
+}
+
+/** One division's matches from ESPN's scoreboard, leaving out play-offs because they don't count towards the table. */
+export const scoreboard = json => (json.events || []).filter(e => e.season?.slug === 'regular-season').flatMap(e => {
+  const c = e.competitions?.[0]?.competitors, type = e.status?.type || {}, side = h => { const x = c?.find(x => x.homeAway === h); return x && { id: x.team?.id, name: x.team?.displayName || '', score: +x.score || 0 }; };
+  const home = side('home'), away = side('away'); if (!home || !away) return [];
+  return [{ id: String(e.id), time: Date.parse(e.date), year: e.season.year, home, away, done: !!type.completed, on: type.state === 'in', clock: type.detail === 'HT' ? 'Half-time' : type.detail === 'FT' ? 'Full time' : type.detail || '' }];
+});
+/** How many matches each team had finished, and which ones finished lately: { played: { team id: number }, ids }. */
+export function countPlayed(games, now = Date.now()) {
+  const played = {}, done = games.filter(g => g.done);
+  for (const g of done) for (const t of [g.home, g.away]) played[t.id] = (played[t.id] || 0) + 1;
+  return { played, ids: done.filter(g => now - g.time < 4 * DAY).map(g => g.id) };
+}
+/** ESPN's table only counts finished matches, some time after they end. This adds the scores of any it hasn't counted yet, as if they ended now.
+ *  `counts` says how many matches each team should have; without it, only matches still being played are added. */
+export function asItStands(rows, games, counts) {
+  const later = games.filter(g => g.done && counts && !counts.ids.includes(g.id)), zones = rows.map(r => r.zone);
+  const live = rows.map(r => {
+    const mine = g => g.home.id === r.id || g.away.id === r.id, due = counts ? (counts.played[r.id] || 0) + later.filter(mine).length : null;
+    const g = games.find(g => g.on && mine(g)) || later.find(mine); if (!g) return r;
+    let [p, w, d, l, gd, pts] = r.cols.map(Number); if (due !== null && (g.on ? p > due : p >= due)) return r; // already counted
+    const [us, them] = g.home.id === r.id ? [g.home, g.away] : [g.away, g.home], diff = us.score - them.score;
+    p++; gd += diff; if (diff > 0) { w++; pts += 3; } else if (diff) l++; else { d++; pts++; }
+    return { ...r, gf: r.gf + us.score, cols: [p, w, d, l, gd > 0 ? '+' + gd : gd, pts].map(String), game: { on: g.on, clock: g.clock, text: `${us.score}–${them.score} v ${them.name}` } };
+  });
+  if (!live.some(r => r.game)) return rows;
+  return live.sort((a, b) => b.cols[5] - a.cols[5] || b.cols[4] - a.cols[4] || b.gf - a.gf || a.rank - b.rank).map((r, i) => ({ ...r, was: r.rank, rank: i + 1, zone: zones[i] }));
 }
 
 export function details(json) {

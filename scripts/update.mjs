@@ -4,7 +4,7 @@
 //   data.json    results, fixtures, tables and player stats, used whenever ESPN won't answer the phone directly
 // data/players.json (or data/<club>-players.json) keeps each match's player numbers, which the season stats are added up from.
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { TEAMS, team, chooseTeam, onlyOurs, schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats, inPlay, bbcNews, espnNews, joinNews } from '../site/logic.js';
+import { TEAMS, team, chooseTeam, onlyOurs, schedule, merge, table, details, leagueSlug, seasonYear, players, seasonStats, inPlay, scoreboard, countPlayed, bbcNews, espnNews, joinNews } from '../site/logic.js';
 
 const site = name => new URL(`../site/${team.dir}${name}`, import.meta.url);
 async function saveVideos() {
@@ -29,6 +29,9 @@ async function espn(url) {
   const r = await fetch(url, { headers: { 'User-Agent': 'NorwichRoundUp/1.0 (personal app)' } });
   if (!r.ok) throw new Error(`HTTP ${r.status} from ${url}`); return r.json();
 }
+// How many matches each team has finished, so the live table knows which results ESPN's own table has yet to count.
+const counted = {};
+const count = (slug, y) => counted[slug] ??= Promise.all([y, y + 1].map(d => espn(`${API}/site/v2/sports/soccer/${slug}/scoreboard?dates=${d}&limit=900`))).then(j => countPlayed(j.flatMap(scoreboard).filter(g => g.year === y)));
 async function saveScores() {
   const file = site('data.json'), now = seasonYear(), TEAM = `${API}/site/v2/sports/soccer/all/teams/${team.id}/schedule`;
   const data = JSON.parse(await readFile(file, 'utf8').catch(() => '{"games":{},"tables":{},"details":{}}'));
@@ -41,6 +44,7 @@ async function saveScores() {
     if (!games.length) continue;
     data.games[y] = games; data.tables[y] = table(await espn(`${API}/v2/sports/soccer/${leagueSlug(games)}/standings?season=${y}`));
   }
+  if (data.games[now]) data.counts = await count(leagueSlug(data.games[now]), now).catch(e => { console.warn(e.message); return data.counts; });
   const sheetFile = new URL(`../data/${team.dir ? team.key + '-' : ''}players.json`, import.meta.url), sheets = JSON.parse(await readFile(sheetFile, 'utf8').catch(() => '{}'));
   // Scorers and players for up to 25 matches a run, newest first, so older seasons fill in gradually.
   const missing = Object.values(data.games).flat().filter(g => g.done && (!data.details[g.id] || !(g.id in sheets) || (!sheets[g.id] && Date.now() - g.time < 3 * 864e5))).sort((a, b) => b.time - a.time).slice(0, +process.env.LIMIT || 25);
